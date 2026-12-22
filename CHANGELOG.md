@@ -1,6 +1,15 @@
 # Changelog
 
-## Unreleased
+## 2.7.3 (2026-12-22)
+
+This release corrects several wrong results, most of them in how periodic cells are handled. Repeat the analyses done with earlier versions if they used:
+
+- the minimum image or *Fluctuations* in a skewed cell (hexagonal, triclinic, dodecahedral);
+- MDAnalysis periodic distances in a cell not in the standard orientation, or periodic only in some directions (slabs, wires);
+- *InterRDF* between groups that share atoms, or with *Exclude pairs within the same: residue* or *atom*;
+- the radius of gyration of molecules split by the periodic boundary;
+- the autocorrelation or the equilibration of the RMSD when atoms cross the boundary (turn on *Unwrap PBC (RMSD)*);
+- *Wrap* on a partly periodic cell, or selections by residue or atom name on a file written by *Wrap* or *Unwrap*.
 
 Corrections that change numerical results:
 
