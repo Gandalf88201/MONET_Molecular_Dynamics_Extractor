@@ -30,6 +30,8 @@ import re
 import sys
 from typing import Any, Callable, Optional
 
+import monet_mda
+
 ROOT = Path(__file__).resolve().parent
 ENGINES = {'ase': 'ASE', 'mdanalysis': 'MDAnalysis', 'custom': 'MONET Custom Functionalities'}
 # Python modules each engine needs; an analysis may declare more with requires=(...).
@@ -346,11 +348,18 @@ class Context:
             return list(ids)
         return list(range(1, self.natoms + 1))
 
-    def universe(self):
-        """(frame indices, MDAnalysis Universe) of the analysed frames; atom ids are the MONET IDs."""
+    def universe(self, axes='box'):
+        """(frame indices, MDAnalysis Universe) of the analysed frames; atom ids are the MONET IDs.
+
+        axes='box' (default): positions in the axes of the MDAnalysis box, as its periodic distances need.
+        Along non-periodic directions this box is longer than the cell, so that no image is added.
+        axes='cell': the same axes with the lengths and the volume of the cell of the file.
+        axes='file': positions as in the file, for results tied to x, y, z or written to a file. The positions
+        differ only when the cell is not in the standard orientation (a along x, b in the xy plane)."""
         if self._universe is None:
             self._universe = self._loader.universe(self._cmd)
             self.analysed_frames = self._universe[0]
+        monet_mda.set_axes(self._universe[1], axes)
         return self._universe
 
     def atom_properties(self):

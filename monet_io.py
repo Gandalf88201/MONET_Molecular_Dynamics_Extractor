@@ -355,6 +355,44 @@ class XYZTrajectory:
                 count += 1
         return count
 
+    def write_moved(self, indices, positions, cells, pbc, output, tag):
+        """Write the given frames with new positions (F, n, 3) and cells (F, 3, 3), as extended XYZ.
+
+        The other declared columns (residues, atom names, charges, velocities …) are copied from each source
+        frame, so the atoms may only be translated. Of the comment, the frame, step and time tags are kept."""
+        fields = (self.properties or 'species:S:1:pos:R:3').split(':')
+        header, before, after, col = [], [], [], 0
+        for i in range(0, len(fields), 3):
+            width = int(fields[i + 2])
+            header.append(':'.join(fields[i:i + 3]))
+            if col != self.pos_col or fields[i] != 'pos':
+                (before if col < self.pos_col else after).extend(range(col, col + width))
+            col += width
+        if self.properties is None:
+            header, before, after = ['species:S:1', 'pos:R:3'], [self.species_col], []
+        flags = ' '.join('T' if on else 'F' for on in pbc)
+        columns = before + after
+        previous = template = None
+        with open(self.path, 'rb') as fh, mmap.mmap(fh.fileno(), 0, access=mmap.ACCESS_READ) as mm, \
+                open(output, 'w', encoding='utf-8') as out:
+            for k, frame in enumerate(indices):
+                _, comment, rest = self._block(mm, frame).split(b'\n', 2)
+                if template is None or len(columns) > 1:
+                    kept = self._tokens(rest, frame)[:, columns]
+                    if template is None or not np.array_equal(kept, previous):
+                        # The columns become literal text around the three coordinates of each row.
+                        rows = [[t.decode('utf-8', 'replace').replace('%', '%%') for t in row] for row in kept]
+                        n = len(before)
+                        template = ''.join(' '.join(row[:n] + ['%.8f %.8f %.8f'] + row[n:]) + '\n' for row in rows)
+                        previous = kept
+                tags = [m.group(0).strip().decode() for m in _DERIVED_TAGS.finditer(comment)]
+                if not any(t.startswith('source_frame=') for t in tags):
+                    tags.append(f'source_frame={frame}')
+                lattice = ' '.join(f'{v:.10f}' for v in np.ravel(cells[k]))
+                out.write(f'{self.natoms}\nLattice="{lattice}" Properties={":".join(header)} pbc="{flags}" '
+                          f'frame={frame} {tag} {" ".join(tags)}\n')
+                out.write(template % tuple((positions[k] + 0.0).ravel()))
+
     def _block(self, mm, frame):
         return mm[self.offsets[frame]:self.offsets[frame + 1]]
 
@@ -518,6 +556,7 @@ GAUSSIAN_TEMPLATE = ('%nproc=6\n%chk={chk}\n%mem=4gb\n'
                      '{tag}\n\n0 {mult}\n{positions}\n')
 
 
+_DERIVED_TAGS = re.compile(rb'(?:^|(?<=\s))(?:source_frame|source_step|time_ps)=[-+.\w]+')
 _SOURCE_FRAME = re.compile(r'(?:^|\s)source_frame=(\d+)')
 _LATTICE = re.compile(r'(?:^|\s)(Lattice="[^"]*")')
 _PBC = re.compile(r'(?:^|\s)(pbc="[^"]*")')

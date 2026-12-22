@@ -345,6 +345,8 @@ The ASE module holds structure, geometry and the analyses of the ASE library. Ev
 1. **Unwrap and download** writes continuous atom paths (needs a periodic cell).
 2. For wrapping choose *whole* (molecules rebuilt across the boundary and moved into the cell) or *atoms* (every atom moved into the cell), optionally **centre on selected atoms**, and press **Wrap and download**: useful before periodic QM inputs.
 
+Both files keep the other columns of the source (residues, atom names, charges) and the number of the original frame. Atoms are moved only along the periodic directions of the cell, so a slab stays in place along its normal (unless you centre on selected atoms, which moves the whole system).
+
 **Watch out.** VASP needs a complete cell. Quantum ESPRESSO is not offered here because the pseudopotentials are not collected; use the QM inputs of step 05 instead (section 9.4).
 
 ### 5.8 More analyses
@@ -375,7 +377,7 @@ MONET's own analyses. They are in the order of a study: first decide which part 
 
 1. Set the time axis (section 4.5).
 2. Open **MONET Custom Functionalities › Autocorrelation**.
-3. Choose a slow, meaningful **Quantity** and its **MONET IDs** (here the dihedral `1 2 3 4`).
+3. Choose a slow, meaningful **Quantity** and its **MONET IDs** (here the dihedral `1 2 3 4`). For the RMSD of a periodic run tick **Unwrap PBC (RMSD)** (section 2.3); MONET warns when atoms cross the boundary and it is off.
 4. Press **Detect equilibration**.
 5. If a transient is found, press **✂ Use the production window from t₀**: the frames after t₀ become the active trajectory (section 2.4).
 
@@ -525,6 +527,8 @@ MONET's own analyses. They are in the order of a study: first decide which part 
 2. Choose the analysis in the **Analysis** menu; its description and fields appear.
 3. Fill the fields. Selections use the MDAnalysis language: `all`, `element O`, `resname H2O`, `id 1 2 3` (MONET IDs), `around 3.5 resname LIG`. **← picked** inserts the atoms picked in the viewer.
 4. Set the **Frame step** and press **Compute**. **ⓘ Cite** shows what to cite.
+
+**Watch out.** MDAnalysis expects a cell with a along x and b in the xy plane. For any other orientation MONET rotates the atoms with the cell, so distances, RDFs and hydrogen bonds do not change; *Linear density* and the components of the dielectric constant then refer to the rotated axes, and a note says so. A selection that cannot be evaluated in those axes (for example `prop z > 10` in an RDF) stops with a message. Along the non-periodic directions of a slab no periodic image is used, but g(r) is still normalised by the volume of the whole cell, vacuum included: compare its shape and peak positions, not its height, with the bulk.
 
 ### 7.2 RMSD and RMSF
 

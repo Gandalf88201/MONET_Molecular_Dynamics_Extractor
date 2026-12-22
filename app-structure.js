@@ -288,9 +288,10 @@ function fluctArrows (r) {
   const mass = atom => Number(MonetQM.MASSES[atom.element]) || 1
   const cell = aseState.mic ? displayCell() : null
   const inv = cell ? MonetPBC.inverse(cell) : null
+  const pbc = displayPbc()
   const vec = (p, q) => {
     const d = [q.x - p.x, q.y - p.y, q.z - p.z]
-    return inv ? MonetPBC.minimumImage(d[0], d[1], d[2], cell, inv) : d
+    return inv ? MonetPBC.minimumImage(d[0], d[1], d[2], cell, inv, pbc) : d
   }
   const norm = p => Math.hypot(p[0], p[1], p[2])
   const cross = (p, q) => [p[1] * q[2] - p[2] * q[1], p[2] * q[0] - p[0] * q[2], p[0] * q[1] - p[1] * q[0]]

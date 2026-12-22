@@ -164,6 +164,7 @@ function setViewerCell (cell, { fit = false } = {}) {
   if (fit || (cell && !viewer.cell)) viewerNeedsFit = true
   aseViewer.cell = cell
   viewer.cell = cell
+  aseViewer.pbc = viewer.pbc = displayPbc()
   syncViewerTools()
   resizeCanvas()
 }
@@ -466,6 +467,11 @@ function firstFrameCoords () {
 }
 
 // Cell used for display and live geometry: manual cell, otherwise the lattice of the shown frame.
+// Periodic axes of the displayed cell: the applied cell's, else the pbc="…" of the loaded trajectory.
+function displayPbc () {
+  return (aseState.cellParameters ? aseState.cellPbc : state.firstPbc) || [true, true, true]
+}
+
 function displayCell () {
   if (aseState.cellParameters) return MonetASEModel.cellVectors(aseState.cellParameters)
   return player.cells.get(player.index) || aseViewer.cell || null
@@ -589,11 +595,12 @@ function showFrame (frame) {
 }
 
 function moleculeTreeFor (cell) {
-  const key = `${JSON.stringify(cell)}|${$('ase-bond-scale').value}`
+  const pbc = displayPbc()
+  const key = `${JSON.stringify(cell)}|${pbc.join()}|${$('ase-bond-scale').value}`
   if (player.treeKey !== key) {
     const coords = player.cache.get(0) || player.raw
     player.tree = MonetPBC.moleculeTree(aseState.analysisAtoms.length,
-      MonetPBC.periodicBonds(playerAtomsByIndex(), coords, cell, Number($('ase-bond-scale').value) || 1.2))
+      MonetPBC.periodicBonds(playerAtomsByIndex(), coords, cell, Number($('ase-bond-scale').value) || 1.2, pbc))
     player.treeKey = key
   }
   return player.tree
@@ -609,7 +616,7 @@ function applyDisplay ({ rebond = true, cell = displayCell() } = {}) {
       const byId = new Map(aseState.analysisAtoms.map(atom => [atom.monetId, atom.aseIndex]))
       const picked = (aseState.centreIds || []).map(id => byId.get(id)).filter(i => i !== undefined)
       const center = centre ? (picked.length ? picked : aseState.analysisAtoms.map(atom => atom.aseIndex)) : null
-      coords = MonetPBC.wrapFrame(player.raw, cell, { mode, tree: mode === 'molecules' ? moleculeTreeFor(cell) : null, center })
+      coords = MonetPBC.wrapFrame(player.raw, cell, { mode, tree: mode === 'molecules' ? moleculeTreeFor(cell) : null, center, pbc: displayPbc() })
     } catch (error) { setStatus('Cell display: ' + error.message) }
   } else if (mode !== 'none' || centre) {
     setStatus('Cell display needs a periodic cell: apply one in “Crystal cell”, load it from a CIF, or use an extended XYZ with a lattice.')
@@ -631,7 +638,7 @@ function updateLive () {
   }
   const byId = new Map(aseState.analysisAtoms.map(atom => [atom.monetId, atom.aseIndex]))
   const cell = aseState.mic ? displayCell() : null
-  const result = MonetPBC.geometry(player.raw, ids.map(id => byId.get(id)), cell)
+  const result = MonetPBC.geometry(player.raw, ids.map(id => byId.get(id)), cell, displayPbc())
   const label = ids.join('–')
   const text = {
     distance: `d(${label}) = ${result.value.toFixed(4)} Å`,
@@ -717,7 +724,7 @@ function describeCellFit () {
   const cell = displayCell()
   if (!cell || !player.raw) return ''
   try {
-    const outside = MonetPBC.outsideFraction(player.cache.get(0) || player.raw, cell)
+    const outside = MonetPBC.outsideFraction(player.cache.get(0) || player.raw, cell, displayPbc())
     if (outside < 0.005) return ''
     return ` ${Math.round(outside * 100)}% of the atoms lie outside this cell: choose “Cell display → wrap whole molecules” under the viewer (display only), or “Wrap and download” in Convert. If molecules still overlap after wrapping, the XYZ was written with other cell vectors: use the simulation cell (extended XYZ lattice, CP2K .cell) rather than the CIF metric.`
   } catch { return '' }
@@ -781,11 +788,12 @@ function firstFrameBonded () {
   const scale = Number($('ase-bond-scale').value) || 1.2
   const cell = aseState.mic ? displayCell() : null
   const inv = cell ? MonetPBC.inverse(cell) : null
+  const pbc = displayPbc()
   return (a, b) => {
     const p = byId.get(a), q = byId.get(b)
     if (!p || !q || p.element === 'X' || q.element === 'X') return false
     let d = [q.x - p.x, q.y - p.y, q.z - p.z]
-    if (inv) d = MonetPBC.minimumImage(d[0], d[1], d[2], cell, inv)
+    if (inv) d = MonetPBC.minimumImage(d[0], d[1], d[2], cell, inv, pbc)
     const limit = (MonetViewer.covalentRadius(p.element) + MonetViewer.covalentRadius(q.element)) * scale
     const d2 = d[0] * d[0] + d[1] * d[1] + d[2] * d[2]
     return d2 > 0.16 && d2 < limit * limit

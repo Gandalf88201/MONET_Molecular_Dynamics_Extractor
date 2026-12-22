@@ -102,7 +102,7 @@ Everything follows the MONET settings (frame step, crystal cell, periodic bounda
 | `ctx.images()` | `(frames, [ase.Atoms])`: every analysed frame as read by ASE, with what the file stores (energy, forces, stress and momenta as calculator results or arrays, comment-line values in `atoms.info`); slower than `ctx.frames()`, use it only for those values |
 | `ctx.symbols`, `ctx.natoms` | element symbols, number of atoms |
 | `ctx.atom_ids` | MONET ID of every atom (index → ID), for labels in the files you write |
-| `ctx.universe()` | `(frames, Universe)`: in-memory MDAnalysis Universe; atom `id` = MONET ID, residues from the topology or from bonded molecules |
+| `ctx.universe()` | `(frames, Universe)`: in-memory MDAnalysis Universe; atom `id` = MONET ID, residues from the topology or from bonded molecules. If the cell is not in the standard orientation (a along x, b in the xy plane) the positions are rotated into the MDAnalysis box, as periodic distances need, and along non-periodic directions the box is longer than the cell, so that no image is added; use `ctx.universe(axes='cell')` for the lengths and volume of the cell, and `ctx.universe(axes='file')` for results along x, y, z or written to a file |
 | `ctx.atom_properties()` | topology columns of imported files (`resname`, `resid`, `atomname`) or `{}` |
 | `ctx.dt` | fs between two analysed frames (time axis × frame step), or `None` when the time axis is not set |
 | `ctx.frame_step`, `ctx.mic`, `ctx.bond_scale`, `ctx.filename` | the current settings |

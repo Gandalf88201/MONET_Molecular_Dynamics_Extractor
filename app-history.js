@@ -120,6 +120,7 @@ function fillAcf (a) {
   setField('acf-fit-model', a.fit_model)
   setField('acf-tauint', a.tau_int_method)
   setField('acf-range', a.angle_range)
+  setField('acf-unwrap', a.unwrap ?? false)   // logged calls without the option ran without unwrapping
   setField('acf-maxlag', a.max_lag, OPTIONAL)
 }
 // Form of a registered analysis from a logged call: mda_run names a built-in MDAnalysis analysis,

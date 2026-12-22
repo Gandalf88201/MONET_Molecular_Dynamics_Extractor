@@ -458,7 +458,8 @@ function showAcfResult () {
       ? `τ_int (${TAU_INT_LABELS[r.tau_int_method] || 'integral'}): τ_int ≤ 0: no positive correlation resolved`
       : `τ_int (${TAU_INT_LABELS[r.tau_int_method] || 'integral'}${Number.isFinite(r.tau_int_window) ? `, ${r.tau_int_window} lags` : ''}) = ${fmt(r.tau_int, 4)} ± ${fmt(r.tau_int_error, 2)} fs` +
         (r.tau_int_converged === false ? ' (window not reached: extend the lag range or the run)' : ''),
-    `Mean ${fmt(r.statistics[0].mean, 5)} ± ${fmt(r.statistics[0].sem, 2)} (std ${fmt(r.statistics[0].std, 4)}), N_eff ≈ ${fmt(r.n_effective, 3)} of ${r.n_frames} frames`
+    `Mean ${fmt(r.statistics[0].mean, 5)} ± ${fmt(r.statistics[0].sem, 2)} (std ${fmt(r.statistics[0].std, 4)}), N_eff ≈ ${fmt(r.n_effective, 3)} of ${r.n_frames} frames`,
+    r.warning ? `⚠ ${r.warning}` : null
   ].filter(Boolean).join(' · ')
   const d = acfDecorrelation()
   // Run length in units of τ: below ~20 τ neither τ nor the error bars are reliable (workflow document §4.2).
@@ -557,8 +558,12 @@ function acfError (message) {
   $('acf-error').classList.toggle('hidden', !message)
   if (message) setStatus('Autocorrelation: ' + message)
 }
-function updateAcfRange () { $('acf-range').disabled = $('acf-quantity').value !== 'dihedral' }
+function updateAcfRange () {
+  $('acf-range').disabled = $('acf-quantity').value !== 'dihedral'
+  $('acf-unwrap').disabled = $('acf-quantity').value !== 'rmsd'
+}
 updateAcfRange()
+$('acf-unwrap').addEventListener('change', () => { clearAnalysis('acf', false); clearAnalysis('equil', false) })
 $('acf-quantity').addEventListener('change', () => {
   updateAcfRange()
   $('acf-groups').placeholder = { dihedral: '1 2 3 4', angle: '2 1 3', bond: '1 2', rmsd: '1 2 3 …' }[$('acf-quantity').value]
@@ -580,6 +585,7 @@ function acfCommand () {
     action: 'acf', filename: extractedTrajPath(), quantity, groups, dt: axis.dt, frame_step: Number($('acf-step').value),
     mode: $('acf-mode').value, fit_until: $('acf-fit').value, fit_model: $('acf-fit-model').value, tau_int_method: $('acf-tauint').value,
     ...(quantity === 'dihedral' ? { angle_range: $('acf-range').value } : {}),
+    ...(quantity === 'rmsd' ? { unwrap: $('acf-unwrap').checked } : {}),
     ...(maxLag ? { max_lag: Number(maxLag) } : {})
   }
 }
@@ -602,7 +608,7 @@ $('btn-run-acf').addEventListener('click', async () => {
   showAcfResult()
   applyAcfView()
   const d = acfDecorrelation()
-  setStatus(`Autocorrelation computed: τ = ${fmt(r.tau_fit, 4)} fs${d ? `, plateau at t* = ${fmt(d.time, 4)} fs — please validate it below the plot` : ''}.`)
+  setStatus(`Autocorrelation computed: τ = ${fmt(r.tau_fit, 4)} fs${d ? `, plateau at t* = ${fmt(d.time, 4)} fs — please validate it below the plot` : ''}.${r.warning ? ` ⚠ ${r.warning}` : ''}`)
   $('acf-plateau').scrollIntoView?.({ block: 'nearest' })
 })
 
@@ -618,6 +624,7 @@ function showEquilibration () {
     const perGroup = (r.per_group_t0 || []).map((t0, k) => `${labels[k] ?? `group ${k + 1}`} ${fmt(t0 * r.dt, 4)} fs`).join(', ')
     $('equil-text').textContent += ` t₀ is set by ${labels[r.group] ?? `group ${r.group + 1}`}, the group that equilibrates last (t₀ per group: ${perGroup}); the curve is that group's.`
   }
+  if (r.warning) $('equil-text').textContent += ` ⚠ ${r.warning}`
   $('equil-crop').disabled = r.t0 === 0 || !aseState.available || aseState.busy
   $('equil-result').classList.remove('hidden')
   charts.equil.setData({
@@ -639,7 +646,7 @@ $('btn-run-equil').addEventListener('click', async () => {
   r.groupLabels = command.quantity === 'rmsd' ? ['RMSD'] : command.groups.map(group => MonetASEModel.seriesLabel(group.join('-'), r.atomMapping))
   lastResults.equil = r
   showEquilibration()
-  setStatus(r.t0 === 0 ? 'Equilibration: no transient found.' : `Equilibration: production starts at t₀ = ${fmt(r.t0_time, 4)} fs.`)
+  setStatus((r.t0 === 0 ? 'Equilibration: no transient found.' : `Equilibration: production starts at t₀ = ${fmt(r.t0_time, 4)} fs.`) + (r.warning ? ` ⚠ ${r.warning}` : ''))
 })
 
 $('equil-crop').addEventListener('click', async () => {

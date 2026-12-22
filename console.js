@@ -18,8 +18,8 @@
     dihedrals: ['quads', 'frame_step', 'angle_range'],
     msd: ['indices', 'dt', 'frame_step', 'remove_drift', 'fit_start', 'fit_end'],
     vdos: ['indices', 'dt', 'frame_step', 'mass_weighted', 'smooth_cm', 'max_cm'],
-    acf: ['quantity', 'groups', 'dt', 'frame_step', 'mode', 'fit_until', 'fit_model', 'tau_int_method', 'angle_range', 'max_lag'],
-    equilibration: ['quantity', 'groups', 'dt', 'frame_step', 'mode', 'fit_until', 'fit_model', 'tau_int_method', 'angle_range', 'max_lag'],
+    acf: ['quantity', 'groups', 'dt', 'frame_step', 'mode', 'fit_until', 'fit_model', 'tau_int_method', 'angle_range', 'max_lag', 'unwrap'],
+    equilibration: ['quantity', 'groups', 'dt', 'frame_step', 'mode', 'fit_until', 'fit_model', 'tau_int_method', 'angle_range', 'max_lag', 'unwrap'],
     fluctuations: ['quantity', 'indices', 'groups', 'frame_step', 'align', 'dt'],
     mda_run: ['analysis', 'params', 'frame_step', 'dt'],
     // Any registered analysis (monet_registry.py), e.g. run_analysis(analysis="custom.radius_of_gyration", params={...}).

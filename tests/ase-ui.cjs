@@ -1014,6 +1014,17 @@ async function run () {
   assert.equal(el('acf-range').disabled, true)
   el('acf-quantity').value = 'dihedral'; el('acf-quantity').dispatchEvent(new w.Event('change'))
   assert.equal(el('acf-range').disabled, false); checks++
+  // Unwrap PBC belongs to the RMSD: enabled and sent only there; changing it clears the old result.
+  assert.equal(el('acf-unwrap').disabled, true); assert.equal('unwrap' in latestCommand, false)
+  el('acf-quantity').value = 'rmsd'; el('acf-quantity').dispatchEvent(new w.Event('change'))
+  assert.equal(el('acf-unwrap').disabled, false)
+  el('acf-groups').value = '1 2'; await click('btn-run-acf')
+  assert.equal(latestCommand.quantity, 'rmsd'); assert.equal(latestCommand.unwrap, false); assert.equal(el('acf-result').classList.contains('hidden'), false)
+  el('acf-unwrap').checked = true; el('acf-unwrap').dispatchEvent(new w.Event('change'))
+  assert.equal(el('acf-result').classList.contains('hidden'), true)
+  await click('btn-run-acf'); assert.equal(latestCommand.unwrap, true)
+  el('acf-unwrap').checked = false
+  el('acf-quantity').value = 'dihedral'; el('acf-quantity').dispatchEvent(new w.Event('change')); checks++
   el('acf-groups').value = '1 2 3 4'; await click('btn-run-acf')
   assert.equal(w.testMonet.charts.acf.data.datasets.length, 2); assert.equal(w.testMonet.charts.acf.data.datasets[1].dash, true); checks++
   assert.equal(latestCommand.fit_model, 'exp'); assert.equal(el('chart-acfdist'), null); checks++

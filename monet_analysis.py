@@ -48,15 +48,63 @@ def rmsd_matrix(frames, align=True, progress=None):
 
 # ── periodic helpers ─────────────────────────────────────────────────────────
 
+def lattice_neighbours(vectors):
+    """Lattice vectors (rows, one per ± pair) that bound the Voronoi cell of the lattice spanned by 1-3 rows.
+
+    A displacement that none of them shortens is the minimum image. They are the partial sums of an
+    obtuse superbase, found by Selling's reduction, so skewed and unreduced cells are handled too.
+    """
+    base = [np.array(v, dtype=float) for v in vectors]
+    if len(base) == 1:
+        return np.array(base)
+    base.append(-np.sum(base, axis=0))
+    tolerance = 1e-10 * max(float(v @ v) for v in base)
+    pairs = [(i, j) for i in range(len(base)) for j in range(i)]
+    for _ in range(10000):
+        pair = next(((i, j) for i, j in pairs if base[i] @ base[j] > tolerance), None)
+        if pair is None:
+            break
+        shift = base[pair[0]].copy()
+        for k in range(len(base)):
+            if k not in pair:
+                base[k] += shift * (2 if len(base) == 3 else 1)
+        base[pair[0]] = -shift
+    if len(base) == 4:
+        base += [base[0] + base[k] for k in (1, 2, 3)]
+    return np.array(base)
+
+
 def minimum_image(vectors, cell, pbc):
-    """Wrap displacement vectors (..., 3) into the minimum image of `cell` along periodic axes."""
+    """Shortest periodic image of displacement vectors (..., 3), along the periodic axes of `cell`.
+
+    Rounding the fractional coordinates gives it only within half the smallest cell width: longer
+    vectors in skewed cells are then shortened with the lattice vectors around the Voronoi cell.
+    """
     cell = np.asarray(cell, dtype=float)
     pbc = np.asarray(pbc, dtype=bool)
     if not pbc.any():
         return vectors
-    fractional = np.linalg.solve(cell.T, np.reshape(vectors, (-1, 3)).T).T
+    inverse = np.linalg.inv(cell)
+    fractional = np.reshape(np.asarray(vectors, dtype=float), (-1, 3)) @ inverse
     fractional[:, pbc] -= np.round(fractional[:, pbc])
-    return (fractional @ cell).reshape(np.shape(vectors))
+    out = fractional @ cell
+    # Every lattice vector is at least as long as the smallest width, so shorter results are already minimal.
+    safe = 0.5 / np.sqrt((inverse[:, pbc] ** 2).sum(axis=0).max())
+    far = np.flatnonzero((out ** 2).sum(axis=1) > (safe * (1 - 1e-9)) ** 2)
+    if len(far):
+        neighbours = lattice_neighbours(cell[pbc])
+        rest = out[far]
+        moved = True
+        while moved:
+            moved = False
+            for v in neighbours:
+                shift = rest @ v / (v @ v)
+                shift = np.where(np.abs(shift) > 0.5 + 1e-9, np.round(shift), 0.0)
+                if shift.any():
+                    rest -= shift[:, None] * v
+                    moved = True
+        out[far] = rest
+    return out.reshape(np.shape(vectors))
 
 
 def unwrap(positions, cells, pbc):
@@ -378,12 +426,16 @@ def molecule_tree(symbols, positions, cell, pbc, mult=1.2):
     """Bonded molecules (with periodic images) as a breadth-first forest: (depth levels, parents, labels)."""
     from ase import Atoms
     from ase.neighborlist import natural_cutoffs, neighbor_list
-    from scipy.sparse import coo_matrix
-    from scipy.sparse.csgraph import breadth_first_order, connected_components
-    n = len(symbols)
     atoms = Atoms(symbols, positions=positions, cell=cell, pbc=pbc)
     cutoffs = [0.0 if s == 'X' else c for s, c in zip(symbols, natural_cutoffs(atoms, mult=mult))]
     i, j = neighbor_list('ij', atoms, cutoffs)
+    return bond_tree(len(symbols), i, j)
+
+
+def bond_tree(n, i, j):
+    """Breadth-first forest (depth levels, parents, molecule labels) of n atoms with the bonds i-j."""
+    from scipy.sparse import coo_matrix
+    from scipy.sparse.csgraph import breadth_first_order, connected_components
     graph = coo_matrix((np.ones(len(i)), (i, j)), shape=(n, n)).tocsr()
     count, labels = connected_components(graph, directed=False)
     parent = np.full(n, -1)
@@ -401,8 +453,17 @@ def molecule_tree(symbols, positions, cell, pbc, mult=1.2):
     return levels, parent, labels
 
 
-def wrap_positions(positions, cells, mode='molecules', tree=None, center=None):
-    """Positions (F, n, 3) moved into their cells, as in pbc.js.
+def make_whole(frame, cell, tree, pbc):
+    """Rebuild, in place, the molecules of one frame (n, 3) that the periodic boundary splits:
+    each atom follows its bonded parent by the minimum image."""
+    levels, parent, _ = tree
+    for level in levels:
+        frame[level] = frame[parent[level]] + minimum_image(frame[level] - frame[parent[level]], cell, pbc)
+    return frame
+
+
+def wrap_positions(positions, cells, mode='molecules', tree=None, center=None, pbc=(True, True, True)):
+    """Positions (F, n, 3) moved into their cells along the periodic axes, as in pbc.js.
 
     mode 'atoms' wraps every atom; 'molecules' first rebuilds molecules split by the boundary
     (each atom follows its bonded parent by the minimum image), then shifts whole molecules so
@@ -410,27 +471,24 @@ def wrap_positions(positions, cells, mode='molecules', tree=None, center=None):
     """
     x = np.array(positions, dtype=float)
     cells = np.asarray(cells, dtype=float)
+    periodic = np.asarray(pbc, dtype=bool)
     for f in range(len(x)):
         cell = cells[f]
         inverse = np.linalg.inv(cell)
         frame = x[f]
         if mode == 'molecules' and tree is not None:
-            levels, parent, _ = tree
-            for level in levels:
-                delta = frame[level] - frame[parent[level]]
-                frac = delta @ inverse
-                frame[level] = frame[parent[level]] + (frac - np.round(frac)) @ cell
+            make_whole(frame, cell, tree, periodic)
         if center is not None and len(center):
             frame += 0.5 * cell.sum(axis=0) - frame[center].mean(axis=0)
         if mode == 'atoms':
-            frame -= np.floor(frame @ inverse) @ cell
+            frame -= (np.floor(frame @ inverse) * periodic) @ cell
         elif mode == 'molecules':
             labels = tree[2] if tree is not None else np.arange(len(frame))
             count = labels.max() + 1
             sums = np.zeros((count, 3))
             np.add.at(sums, labels, frame)
             centroids = sums / np.bincount(labels, minlength=count)[:, None]
-            frame -= (np.floor(centroids @ inverse) @ cell)[labels]
+            frame -= ((np.floor(centroids @ inverse) * periodic) @ cell)[labels]
     return x
 
 
