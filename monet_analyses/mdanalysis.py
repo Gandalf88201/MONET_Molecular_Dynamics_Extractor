@@ -38,6 +38,21 @@ def _has_cell(universe):
     return dims is not None and bool(np.all(np.asarray(dims[:3]) > 0))
 
 
+def _axes_notes(universe):
+    """Which x, y, z a result refers to, when the positions had to be rotated into the MDAnalysis box."""
+    if universe.monet_boxes['cell'][1] is None:
+        return []
+    return ['The cell is not in the standard orientation: here x is along a, y in the ab plane and z perpendicular to it, not the x, y, z of the file.']
+
+
+def _volume_notes(universe):
+    """What the volume of a result is, for a cell that is not periodic in every direction."""
+    if universe.monet_pbc.all():
+        return []
+    return ['The cell is periodic only along ' + ', '.join(n for n, on in zip('abc', universe.monet_pbc) if on)
+            + ': there are no images along the other directions, and the volume is that of the whole cell, vacuum included.']
+
+
 def _ids(atoms):
     return '-'.join(str(int(a.id)) for a in atoms)
 
@@ -72,7 +87,7 @@ def _write_structures(ctx, atoms, blocks):
           params=[Param.selection('selection', 'Fit selection'), Param.lines('groups', 'Extra groups (one selection per line)')])
 def rmsd(ctx, p):
     from MDAnalysis.analysis import rms
-    frames, universe = ctx.universe()
+    frames, universe = ctx.universe(axes='file')
     sel = p['selection']
     group = _group(universe, sel, 'fit', 3)
     extra = p['groups']
@@ -95,7 +110,7 @@ def rmsd(ctx, p):
                   Param.integer('max_frames', 'Maximum frames', 500, min=2, max=3000)])
 def rmsd_matrix(ctx, p):
     from MDAnalysis.analysis import diffusionmap, rms
-    frames, universe = ctx.universe()
+    frames, universe = ctx.universe(axes='file')
     sel = p['selection']
     group = _group(universe, sel, 'pairwise RMSD')
     total = universe.trajectory.n_frames
@@ -120,7 +135,7 @@ def rmsd_matrix(ctx, p):
           description='rms.RMSF: fluctuation of every selected atom around its average position.',
           params=[Param.selection('selection', 'Selection'), Param.bool('align', 'Align on the selection first', True)])
 def rmsf(ctx, p):
-    _, universe = ctx.universe()
+    _, universe = ctx.universe(axes='file')
     indices, values = monet_mda.rmsf(universe, p['selection'], p['align'])
     return {'kind': 'profile', 'x': [int(universe.atoms[i].id) for i in indices], 'xLabel': 'MONET atom ID', 'yLabel': 'RMSF (Å)',
             'series': [{'label': f'RMSF of "{p["selection"]}"', 'data': values}], 'atoms': indices, 'bars': True,
@@ -128,13 +143,21 @@ def rmsf(ctx, p):
 
 
 @analysis('rgyr', 'mdanalysis', 'Radius of gyration', category=STRUCTURE,
-          description='Mass-weighted radius of gyration of the selection in every frame.',
+          description='Mass-weighted radius of gyration of the selection in every frame. With a cell, molecules split by '
+                      'the periodic boundary are made whole first.',
           params=[Param.selection('selection', 'Selection')])
 def rgyr(ctx, p):
-    frames, universe = ctx.universe()
+    frames, universe = ctx.universe(axes='file')
     values = monet_mda.radius_of_gyration(universe, p['selection'])
+    molecules = len(set(universe.monet_molecules[monet_mda.select(universe, p['selection']).indices]))
+    notes = []
+    if universe.monet_cells is not None:
+        notes.append('Molecules split by the periodic boundary are made whole before the radius is computed.')
+        if molecules > 1:
+            notes.append(f'The selection spans {molecules} molecules: their distances depend on the periodic images in the '
+                         'file, so select one molecule for a radius that does not.')
     return {'kind': 'series', **_frames(frames), 'yLabel': 'Radius of gyration (Å)',
-            'series': [{'label': f'Rg of "{p["selection"]}" (mass-weighted)', 'data': values}]}
+            'series': [{'label': f'Rg of "{p["selection"]}" (mass-weighted)', 'data': values}], 'notes': notes}
 
 
 @analysis('pca', 'mdanalysis', 'Principal component analysis (pca.PCA)', category=STRUCTURE,
@@ -147,7 +170,7 @@ def rgyr(ctx, p):
                   Param.integer('n_components', 'Components plotted at first (1–10)', 3, min=1, max=10)])
 def pca(ctx, p):
     from MDAnalysis.analysis import pca as mda_pca
-    frames, universe = ctx.universe()
+    frames, universe = ctx.universe(axes='file')
     group = _group(universe, p['selection'], 'PCA', 2)
     # With align=True, PCA.run() superimposes every frame of the in-memory trajectory in place,
     # so transform() below projects the aligned coordinates (it does no fitting of its own).
@@ -183,7 +206,7 @@ def pca(ctx, p):
                   Param.choice('msd_type', 'Dimensions', ['xyz', 'xy', 'yz', 'xz', 'x', 'y', 'z'])])
 def msd(ctx, p):
     from MDAnalysis.analysis import msd as mda_msd
-    _, universe = ctx.universe()
+    _, universe = ctx.universe(axes='file')
     _group(universe, p['selection'], 'MSD')
     result = mda_msd.EinsteinMSD(universe, select=p['selection'], msd_type=p['msd_type'], fft=False).run()
     values = result.results.timeseries.tolist()
@@ -201,7 +224,7 @@ def msd(ctx, p):
                   Param.choice('model', 'Kirchhoff matrix', ['GNMAnalysis', 'closeContactGNMAnalysis'])])
 def gnm(ctx, p):
     from MDAnalysis.analysis import gnm as mda_gnm
-    frames, universe = ctx.universe()
+    frames, universe = ctx.universe(axes='file')
     _group(universe, p['selection'], 'GNM', 3)
     model = getattr(mda_gnm, p['model'])
     result = model(universe, select=p['selection'], cutoff=float(p['cutoff'])).run()
@@ -215,7 +238,7 @@ def gnm(ctx, p):
           params=[Param.selection('selection', 'Selection'), Param.number('epsilon', 'Kernel width ε (Å²)', 1, positive=True)])
 def diffusionmap(ctx, p):
     from MDAnalysis.analysis import diffusionmap as mda_diffusionmap
-    _, universe = ctx.universe()
+    _, universe = ctx.universe(axes='file')
     _group(universe, p['selection'], 'diffusion map', 3)
     if universe.trajectory.n_frames > 1500:
         raise ValueError('The diffusion map compares all frame pairs: use a frame step so that at most 1500 frames are analysed.')
@@ -231,7 +254,7 @@ def diffusionmap(ctx, p):
                       '(same atoms, same MONET IDs).',
           params=[Param.selection('selection', 'Fit selection')], output={'suffix': '-aligned.extxyz', 'trajectory': True})
 def align(ctx, p):
-    frames, universe = ctx.universe()
+    frames, universe = ctx.universe(axes='file')
     selection = p['selection']
     ctx.progress('Aligning …', 50)
     positions = monet_mda.aligned_positions(universe, selection)
@@ -251,7 +274,7 @@ def align(ctx, p):
           params=[Param.selection('selection', 'Selection (fitted and averaged)')], output={'suffix': '-average.extxyz'})
 def average_structure(ctx, p):
     from MDAnalysis.analysis import align as mda_align, rms
-    frames, universe = ctx.universe()
+    frames, universe = ctx.universe(axes='file')
     selection = p['selection']
     group = _group(universe, selection, 'fit', 3)
     average = mda_align.AverageStructure(universe, universe, select=selection, ref_frame=0).run()
@@ -350,7 +373,8 @@ def contacts(ctx, p):
 
 
 @analysis('interrdf', 'mdanalysis', 'Radial distribution function (rdf.InterRDF)', category=INTERACTIONS,
-          description='rdf.InterRDF: radial distribution function between two groups with minimum-image distances (needs a cell).',
+          description='rdf.InterRDF: radial distribution function between two groups with minimum-image distances (needs a cell). '
+                      'An atom is never paired with itself; "residue" also leaves out the pairs inside the same residue.',
           params=[Param.selection('group_a', 'Group A', 'element O'), Param.selection('group_b', 'Group B', 'element O'),
                   Param.number('rmax', 'r max (Å)', 8, positive=True), Param.integer('nbins', 'Bins', 150, min=1, max=10000),
                   Param.choice('exclude_same', 'Exclude pairs within the same', ['none', 'atom', 'residue'])])
@@ -360,16 +384,28 @@ def interrdf(ctx, p):
     _need_cell(universe, 'The radial distribution function')
     a = _group(universe, p['group_a'], 'first RDF group')
     b = _group(universe, p['group_b'], 'second RDF group')
-    kwargs = {'exclusion_block': (1, 1)} if p['exclude_same'] == 'atom' else {}
+    # exclusion_block compares positions in the two lists, not atoms, so it is right only for identical groups
+    # in blocks of equal size. Excluded pairs are counted here instead, for the histogram and the normalisation.
     if p['exclude_same'] == 'residue':
-        sizes_a = {len(r.atoms) for r in a.residues}
-        sizes_b = {len(r.atoms) for r in b.residues}
-        if len(sizes_a) == 1 and len(sizes_b) == 1:
-            kwargs = {'exclusion_block': (sizes_a.pop(), sizes_b.pop())}
+        count = len(universe.residues)
+        excluded = int(np.bincount(a.resindices, minlength=count) @ np.bincount(b.resindices, minlength=count))
+        kwargs, itself, what = {'exclude_same': 'residue'}, 0, 'pairs within the same residue'
+    else:
+        excluded = len(np.intersect1d(a.indices, b.indices))
+        kwargs, itself, what = {}, excluded, 'pairs of an atom with itself'
+    pairs = len(a) * len(b)
+    if excluded == pairs:
+        raise ValueError(f'No atom pairs are left: the two groups only have {what}.')
     result = rdf.InterRDF(a, b, nbins=p['nbins'], range=(0.0, float(p['rmax'])), **kwargs).run()
+    counts = np.array(result.results.count, dtype=float)
+    # An atom lies at distance 0 from itself, in the first bin.
+    kept = counts - np.eye(1, len(counts))[0] * itself * len(universe.trajectory)
+    g = np.divide(result.results.rdf * kept, counts, out=np.zeros(len(counts)), where=counts > 0) * pairs / (pairs - excluded)
+    g *= monet_mda.volume_ratio(universe)
     return {'kind': 'profile', 'x': result.results.bins.tolist(), 'xLabel': 'r (Å)', 'yLabel': 'g(r)',
-            'series': [{'label': f'g(r) {p["group_a"]} – {p["group_b"]}', 'data': result.results.rdf.tolist()}],
-            'notes': [f'MDAnalysis InterRDF, minimum image, {len(a)} × {len(b)} atoms' + (f', exclusion block {kwargs["exclusion_block"]}' if kwargs else '')]}
+            'series': [{'label': f'g(r) {p["group_a"]} – {p["group_b"]}', 'data': g.tolist()}],
+            'notes': [f'MDAnalysis InterRDF, minimum image, {len(a)} × {len(b)} atoms'
+                      + (f'; {excluded:,} {what} left out of the counts and of the normalisation.' if excluded else '.')] + _volume_notes(universe)}
 
 
 def _group_distance(ctx, p, name):
@@ -464,7 +500,7 @@ def interrdf_s(ctx, p):
     # rdf[i, j] is normalised per pair: the site RDF with the whole group is the mean over j,
     # its running coordination number the sum of the cumulative counts over j.
     self_pairs = np.equal.outer(sites.indices, group.indices)
-    rdfs = np.asarray(result.results.rdf[0]).copy()
+    rdfs = np.asarray(result.results.rdf[0]) * monet_mda.volume_ratio(universe)
     cdfs = np.asarray(result.results.cdf[0]).copy()
     rdfs[self_pairs] = 0          # an atom in both selections is not its own neighbour
     cdfs[self_pairs] = 0
@@ -485,7 +521,7 @@ def interrdf_s(ctx, p):
                       'atom_columns': [0]},
             'notes': [f'MDAnalysis InterRDF_s, minimum image, {len(sites)} sites × {len(group)} atoms'
                       + (f'; the first {MAX_CURVES} sites are plotted' if len(sites) > MAX_CURVES else '') + '.',
-                      f'Mean coordination number within {shell:g} Å: {float(site_cn[:, at_shell].mean()):.3f}.']}
+                      f'Mean coordination number within {shell:g} Å: {float(site_cn[:, at_shell].mean()):.3f}.'] + _volume_notes(universe)}
 
 
 def _hbond_analysis(universe, p):
@@ -662,6 +698,7 @@ def lineardensity(ctx, p):
     _, universe = ctx.universe()
     _need_cell(universe, 'Linear density')
     group = _group(universe, p['selection'], 'density')
+    monet_mda.set_axes(universe, 'cell')
     out = mda_lineardensity.LinearDensity(group, grouping=p['grouping'], binsize=float(p['binsize'])).run().results
     series, x = [], None
     for axis in p['axes']:
@@ -671,7 +708,7 @@ def lineardensity(ctx, p):
         x = x or centres
         series.append({'label': f'mass density along {axis}', 'data': np.asarray(dim['mass_density']).tolist()[:len(x)]})
     return {'kind': 'profile', 'x': x, 'xLabel': 'Position along the axis (Å)', 'yLabel': 'Mass density (g cm⁻³)',
-            'series': series, 'notes': ['MDAnalysis LinearDensity averaged over the analysed frames; charge density is not shown (XYZ files carry no charges).']}
+            'series': series, 'notes': ['MDAnalysis LinearDensity averaged over the analysed frames; charge density is not shown (XYZ files carry no charges).'] + _axes_notes(universe)}
 
 
 @analysis('density', 'mdanalysis', '3D density grid, OpenDX (density.DensityAnalysis)', category=DENSITIES,
@@ -680,7 +717,7 @@ def lineardensity(ctx, p):
           output={'suffix': '-density.dx'})
 def density(ctx, p):
     from MDAnalysis.analysis import density as mda_density
-    _, universe = ctx.universe()
+    _, universe = ctx.universe(axes='file')
     group = _group(universe, p['selection'], 'density')
     grid = mda_density.DensityAnalysis(group, delta=float(p['delta'])).run().results.density
     grid.export(ctx.output(), type='double')
@@ -708,6 +745,7 @@ def leaflets(ctx, p):
         groups = finder.groups()
     except Exception as error:
         raise ValueError(f'LeafletFinder failed: {error}') from None
+    monet_mda.set_axes(universe, 'file')       # heights along the z of the file
     rows = []
     for k, group in enumerate(groups):
         resids = sorted({int(r) for r in group.resids})
@@ -804,6 +842,7 @@ def dielectric(ctx, p):
     _need_cell(universe, 'The dielectric constant')
     source = _charges(universe, p['charges'])
     group = _group(universe, p['selection'], 'dielectric')
+    monet_mda.set_axes(universe, 'cell')
     try:
         result = DielectricConstant(group, temperature=float(p['temperature']), make_whole=bool(p['make_whole'])).run().results
     except NotImplementedError:
@@ -825,7 +864,7 @@ def dielectric(ctx, p):
                                ['⟨M²⟩ − ⟨M⟩² (e² Å²)', ', '.join(f'{v:.4f}' for v in result.fluct)],
                                ['Charges', 'from the file' if source == 'file' else f'typed: {p["charges"]}'],
                                ['Temperature (K)', float(p['temperature'])]]},
-            'notes': ['Tin-foil (conducting) boundary conditions. Check convergence: ε changes with trajectory length.']}
+            'notes': ['Tin-foil (conducting) boundary conditions. Check convergence: ε changes with trajectory length.'] + _axes_notes(universe) + _volume_notes(universe)}
 
 
 @analysis('ramachandran', 'mdanalysis', 'Ramachandran φ/ψ (dihedrals.Ramachandran)', category=PROTEINS,
@@ -905,7 +944,7 @@ HELANAL_PLOTS = {'twist': ('local_twists', 'Local twist (°)'), 'rise': ('local_
                   Param.choice('plot', 'Plot', list(HELANAL_PLOTS))])
 def helanal(ctx, p):
     from MDAnalysis.analysis.helix_analysis import HELANAL
-    frames, universe = ctx.universe()
+    frames, universe = ctx.universe(axes='file')
     group = _group(universe, p['selection'], 'helix', 5)
     try:
         result = HELANAL(universe, select=p['selection'], flatten_single_helix=False).run().results

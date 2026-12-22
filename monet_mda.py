@@ -11,6 +11,7 @@ MSD ...) keep using ASE/numpy, so the two libraries never compute the same
 quantity. MDAnalysis positions and cell lengths are in Å, like ASE.
 """
 import math
+import re
 import warnings
 
 import numpy as np
@@ -280,10 +281,105 @@ def build_universe(symbols, positions, cells=None, pbc=None, properties=None, bo
     universe.add_TopologyAttr('resnames', [key[1] for key in residues])
     universe.add_TopologyAttr('segids', ['SYSTEM'])
     universe.add_TopologyAttr('bonds', [tuple(map(int, pair)) for pair in pairs])
-    dims = np.array([cell_to_cellpar(cell) for cell in cells]) if periodic else None
-    universe.load_new(np.asarray(positions, dtype=np.float32), format=MemoryReader, dimensions=dims)
+    boxes = None
+    if periodic:
+        opened = open_cells(cells, pbc, positions)
+        boxes = {name: (np.array([cell_to_cellpar(cell) for cell in used], dtype=np.float32), box_axes(used))
+                 for name, used in (('box', opened), ('cell', cells))}
+        boxes['file'] = (boxes['box'][0], None)
+    universe.load_new(np.array(positions, dtype=np.float32), format=MemoryReader,
+                      dimensions=boxes['file'][0].copy() if periodic else None)
     universe.monet_molecules = labels
+    # The cells as MONET read them (vectors and periodic axes), which `dimensions` cannot hold.
+    universe.monet_cells = np.asarray(cells, dtype=float) if periodic else None
+    universe.monet_pbc = np.asarray(pbc, dtype=bool) if periodic else None
+    universe.monet_boxes = boxes
+    universe.monet_axes = 'file'
     return universe
+
+
+def box_axes(cells):
+    """(rotations, shifts) that take the positions of every frame into the axes of its MDAnalysis box, or None.
+
+    MDAnalysis stores the lengths and angles of a cell only and puts a along x and b in the xy plane. None means
+    that this box has the lattice of the file as it is, so no rotation is needed.
+    """
+    from ase.geometry import cell_to_cellpar, cellpar_to_cell
+    cells = np.asarray(cells, dtype=float)
+    boxes = np.array([cellpar_to_cell(cell_to_cellpar(cell)) for cell in cells])
+    steps = np.rint(boxes @ np.linalg.inv(cells))
+    if np.abs(steps @ cells - boxes).max() < 1e-3:
+        return None
+    # A left-handed cell is replaced by −a, −b, −c (same lattice): a proper rotation keeps chirality and torsion signs.
+    # Its atoms then have fractional coordinates in −1…0, hence the shift by one box.
+    left = np.linalg.det(cells) < 0
+    rotations = np.linalg.inv(np.where(left[:, None, None], -cells, cells)) @ boxes
+    return rotations, np.where(left[:, None], boxes.sum(axis=1), 0.0)
+
+
+def open_cells(cells, pbc, positions):
+    """Cells for periodic distances: along the non-periodic directions, too long for any image to be the nearest.
+
+    MDAnalysis treats every cell as periodic in all directions. A non-periodic vector is replaced by one perpendicular
+    to the others and more than twice as long as the system. Fully periodic cells are returned as they are.
+    """
+    cells = np.asarray(cells, dtype=float)
+    periodic = np.asarray(pbc, dtype=bool)
+    if periodic.all():
+        return cells
+    low, high = np.min(positions, axis=(0, 1)), np.max(positions, axis=(0, 1))
+    length = 2 * float(np.linalg.norm(high - low)) + 20
+    out = cells.copy()
+    for cell in out:
+        basis = []
+        for i in [*np.flatnonzero(periodic), *np.flatnonzero(~periodic)]:
+            vector = cell[i].copy()
+            for unit in basis:
+                vector -= (vector @ unit) * unit
+            vector /= np.linalg.norm(vector)
+            basis.append(vector)
+            if not periodic[i]:
+                cell[i] = vector * length
+    return out
+
+
+def set_axes(universe, axes):
+    """Choose the axes of the positions of all frames, and the MDAnalysis box that goes with them.
+
+    'box'   axes of the MDAnalysis box, for periodic distances. Along non-periodic directions the box is longer than the
+            cell of the file, so that it adds no images: do not use its volume (see volume_ratio).
+    'cell'  as 'box', but with the lengths and the volume of the cell of the file.
+    'file'  positions as in the file, for whatever is written to a file, compared between frames without superposition
+            or measured along x, y, z.
+    The positions differ only for cells that are not in the standard orientation.
+    """
+    if axes not in ('box', 'cell', 'file'):
+        raise ValueError("axes must be 'box', 'cell' or 'file'")
+    boxes = getattr(universe, 'monet_boxes', None)
+    if boxes is not None and axes != universe.monet_axes:
+        reader = universe.trajectory
+        _turn(reader.coordinate_array, boxes[universe.monet_axes][1], back=True)
+        dimensions, turn = boxes[axes]
+        _turn(reader.coordinate_array, turn)
+        reader.dimensions_array[:] = dimensions
+        reader[0]
+    universe.monet_axes = axes
+    return universe
+
+
+def _turn(positions, turn, back=False):
+    """Apply (or undo) the rotations and shifts of box_axes to the positions of every frame, in place."""
+    if turn is None:
+        return
+    for x, rotation, shift in zip(positions, *turn):
+        x[:] = (x.astype(float) - shift) @ rotation.T if back else x.astype(float) @ rotation + shift
+
+
+def volume_ratio(universe):
+    """Mean volume of the cells of the file over that of the boxes used for periodic distances (1 for a fully periodic cell)."""
+    dimensions = universe.monet_boxes['box'][0]
+    return float(np.abs(np.linalg.det(universe.monet_cells)).mean()
+                 / np.mean([abs(np.linalg.det(_lattice(d))) for d in dimensions]))
 
 
 def topology_table(universe):
@@ -301,7 +397,23 @@ def topology_table(universe):
     }
 
 
+# Selection keywords that use periodic distances, and those that use the x, y, z of the file.
+_NEAR = re.compile(r'\b(around|sphzone|sphlayer|isolayer)\b')
+_ALONG = re.compile(r'\b(point|cyzone|cylayer|prop\s+(abs\s+)?[xyz])\b')
+
+
+def selection_axes(selection):
+    """Axes ('box' or 'file') in which a selection must be evaluated."""
+    return 'box' if _NEAR.search(selection) else 'file'
+
+
 def select(universe, selection):
+    boxes = getattr(universe, 'monet_boxes', None)
+    if boxes is not None and boxes['box'][1] is not None:
+        wrong = (_NEAR if universe.monet_axes == 'file' else _ALONG).search(selection)
+        if wrong:
+            raise ValueError(f'"{wrong.group(0)}" cannot be used here: the cell of this trajectory is not in the standard orientation '
+                             '(a along x, b in the xy plane), so MDAnalysis would select the wrong atoms. Select them by ID, name or residue.')
     try:
         group = universe.select_atoms(selection)
     except Exception as error:
@@ -324,18 +436,34 @@ def rmsf(universe, selection, align=True):
 
 
 def radius_of_gyration(universe, selection):
+    """Mass-weighted radius of gyration of the selection per frame, with whole molecules when a cell is known.
+
+    The complete molecules are rebuilt, not the selection alone: selected atoms need not be bonded to each
+    other. MDAnalysis accepts radius_of_gyration(unwrap=True) but ignores it. The universe is not modified.
+    """
+    import monet_analysis
     group = select(universe, selection)
     if not len(group):
         raise ValueError('The selection is empty.')
+    cells = getattr(universe, 'monet_cells', None)
+    tree = None
+    if cells is not None and len(universe.bonds):
+        i, j = universe.bonds.indices.T
+        tree = monet_analysis.bond_tree(len(universe.atoms), i, j)
+    weights = group.masses / group.masses.sum()
     values = []
-    for _ in universe.trajectory:
-        # Unwrap molecules split by the boundary when a cell is known.
-        values.append(float(group.radius_of_gyration(wrap=False, unwrap=False)))
+    for k, _ in enumerate(universe.trajectory):
+        positions = universe.atoms.positions.astype(float)
+        if tree is not None:
+            monet_analysis.make_whole(positions, cells[k], tree, universe.monet_pbc)
+        chosen = positions[group.indices]
+        values.append(float(np.sqrt(weights @ ((chosen - weights @ chosen) ** 2).sum(axis=1))))
     return values
 
 
 def hydrogen_bonds(universe, donors, hydrogens, acceptors, d_a_cutoff=3.0, angle=150.0, d_h_cutoff=1.2):
     from MDAnalysis.analysis.hydrogenbonds import HydrogenBondAnalysis
+    set_axes(universe, 'box')
     for label, text in (('donor', donors), ('hydrogen', hydrogens), ('acceptor', acceptors)):
         if not len(select(universe, text)):
             raise ValueError(f'The {label} selection is empty.')

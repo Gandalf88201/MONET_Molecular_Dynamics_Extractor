@@ -179,6 +179,145 @@ r = bridge({ action: 'mda_run', filename: xtc, analysis: 'rgyr', params: {}, ato
 assert.equal(r.ok, false); checks++
 r = run('interrdf', { group_a: 'name OW', group_b: 'name OW', rmax: 5, nbins: 50, exclude_same: 'atom' })
 assert.equal(r.kind, 'profile'); assert.equal(r.x.length, 50); assert.ok(r.series[0].data.some(v => v > 0)); checks++
+// InterRDF against a direct count: no atom is its own neighbour, and only the named pairs are left out.
+const rdfCases = JSON.parse(execFileSync(python, ['-W', 'ignore', '-c', `
+import json, sys, numpy as np
+from ase.io import read
+from ase.geometry import get_distances
+frames = read(sys.argv[1], ':')
+n = len(frames[0]); res = np.arange(n) // 3; name = np.arange(n) % 3
+groups = {'name OW': name == 0, 'name HW1 HW2': name > 0, 'name OW HW1': name < 2}
+out = []
+for a, b in (('name OW', 'name OW'), ('name OW', 'name HW1 HW2'), ('name OW', 'name OW HW1')):
+    for exclude in ('none', 'atom', 'residue'):
+        i, j = np.flatnonzero(groups[a]), np.flatnonzero(groups[b])
+        keep = (res[i][:, None] != res[j]) if exclude == 'residue' else (i[:, None] != j)
+        counts = 0; volume = 0
+        for f in frames:
+            d = get_distances(f.positions[i], f.positions[j], cell=f.cell, pbc=True)[1]
+            counts = counts + np.histogram(d[keep], bins=25, range=(0, 5))[0]; volume += f.get_volume()
+        edges = np.linspace(0, 5, 26); shells = 4 / 3 * np.pi * np.diff(edges ** 3)
+        out.append({'a': a, 'b': b, 'exclude': exclude, 'g': (counts / (shells * keep.sum() / (volume / len(frames)) * len(frames))).tolist()})
+print(json.dumps(out))
+`, xtc]).toString())
+for (const { a, b, exclude, g } of rdfCases) {
+  r = run('interrdf', { group_a: a, group_b: b, rmax: 5, nbins: 25, exclude_same: exclude })
+  assert.equal(r.ok, true, JSON.stringify(r))
+  // Running pair counts are compared: a pair on a bin edge may change bin (XTC coordinates are single precision).
+  const running = values => { let sum = 0; return values.map((v, k) => (sum += v * ((k + 1) ** 3 - k ** 3))) }
+  const expected = running(g), found = running(r.series[0].data)
+  expected.forEach((v, k) => near(found[k], v, 1e-3 * expected.at(-1), `RDF pairs ${a} – ${b}, ${exclude}, bin ${k}`))
+  near(r.series[0].data[0], 0, 1e-9, `no self pair, ${a} – ${b}, ${exclude}`)
+  if (exclude === 'residue') assert.ok(r.series[0].data.slice(0, 9).every(v => v === 0), 'no pair inside the residue')
+}
+r = run('interrdf', { group_a: 'id 1', group_b: 'id 1', rmax: 5, nbins: 25, exclude_same: 'none' })
+assert.equal(r.ok, false); assert.match(r.message, /No atom pairs are left/); checks++
+
+// Radius of gyration of a chain split by the boundary: whole molecule, also for atoms that are not bonded to each other.
+const chain = path.join(temp, 'chain.xyz')
+fs.writeFileSync(chain, [17, 19, 15].map(x0 => '4\nLattice="20 0 0 0 20 0 0 0 20" Properties=species:S:1:pos:R:3 pbc="T T T"\n' +
+  [0, 1, 2, 3].map(i => `C ${(x0 + 1.4 * i) % 20} 5 5\n`).join('')).join(''))
+for (const [selection, expected] of [['all', 1.4 * Math.sqrt(1.25)], ['id 1 3', 1.4], ['id 1 4', 2.1]]) {
+  r = bridge({ action: 'mda_run', filename: chain, analysis: 'rgyr', params: { selection } })
+  assert.equal(r.ok, true, JSON.stringify(r)); r.series[0].data.forEach(v => near(v, expected, 1e-4, `Rg of ${selection}`))
+}
+r = bridge({ action: 'run_analysis', filename: chain, analysis: 'custom.radius_of_gyration', params: { indices: [0, 3] }, frame_step: 2 })
+assert.equal(r.ok, true, JSON.stringify(r)); r.series[0].data.forEach(v => near(v, 2.1, 1e-4, 'plugin Rg')); checks++
+// The same periodic waters in three descriptions: standard cell, everything rotated, and cell vectors swapped (left-handed,
+// atoms unchanged). MDAnalysis keeps only lengths and angles of the cell, yet no result may change.
+execFileSync(python, ['-W', 'ignore', '-c', `
+import sys, numpy as np
+from ase import Atoms
+from ase.build import molecule
+from ase.geometry import cellpar_to_cell
+from ase.io import write
+from scipy.spatial.transform import Rotation
+rng = np.random.default_rng(3)
+cell = cellpar_to_cell([10, 12, 14, 75, 100, 65])
+water = molecule('H2O'); water.positions -= water.positions[0]
+grid = (np.stack(np.meshgrid(*[np.arange(3)] * 3, indexing='ij'), -1).reshape(-1, 3) + .5) / 3
+base = np.concatenate([g @ cell + water.positions @ Rotation.random(random_state=k).as_matrix() for k, g in enumerate(grid)])
+turn = Rotation.random(random_state=99).as_matrix()
+frames = {'standard': [], 'rotated': [], 'swapped': []}
+for k in range(4):
+    x = base + np.repeat(rng.normal(0, .3, (27, 3)), 3, axis=0) + rng.normal(0, .02, base.shape)
+    x = ((x @ np.linalg.inv(cell)) % 1) @ cell
+    q = np.tile([-.8, .4, .4], 27)
+    for name, p, c in (('standard', x, cell), ('rotated', x @ turn, cell @ turn), ('swapped', x, cell[[1, 0, 2]])):
+        a = Atoms('OH2' * 27, positions=p, cell=c, pbc=True); a.arrays['charge'] = q
+        frames[name].append(a)
+for name in frames: write(sys.argv[1] + '/' + name + '.xyz', frames[name], format='extxyz', columns=['symbols', 'positions', 'charge'])
+`, temp])
+{ const on = (name, analysis, params) => { const result = bridge({ action: 'mda_run', filename: path.join(temp, `${name}.xyz`), output: path.join(temp, `${name}.dx`), analysis, params })
+    assert.equal(result.ok, true, `${name} ${analysis}: ${JSON.stringify(result)}`); return result }
+  const same = (result, expected, label, tolerance = 2e-3) => result.forEach((line, k) => line.data.forEach((v, i) => {
+    const d = Math.abs(v - expected[k].data[i])
+    near(label.includes('dihedral') ? Math.min(d, 360 - d) : d, 0, tolerance, label) }))
+  const O = 'element O', H = 'element H'
+  for (const [analysis, params] of Object.entries({
+    interrdf: { group_a: O, group_b: O, rmax: 6, nbins: 30, exclude_same: 'none' }, interrdf_s: { sites: 'id 1 4 7', group_b: H, rmax: 6, nbins: 30 },
+    min_distance: { group_a: 'id 1', group_b: 'element O and not id 1' }, com_distance: { group_a: 'id 1', group_b: 'id 40' }, atomic_distances: { group_a: 'id 1 4 7', group_b: 'id 80 50 27' },
+    dihedral_mda: { quads: [[0, 30, 45, 78], [3, 12, 60, 70]] }, hbonds: { d_a_cutoff: 6, angle: 100 }, contacts: { group_a: O, group_b: H, radius: 5, method: 'hard_cut' },
+    rmsd: { selection: 'all' }, rgyr: { selection: 'all' } })) {
+    const expected = on('standard', analysis, params).series
+    assert.ok(expected.some(line => line.data.some(v => v !== 0)), `${analysis} has data`)
+    for (const name of ['rotated', 'swapped']) same(on(name, analysis, params).series, expected, `${analysis}, ${name} cell`)
+  }
+  const map = on('standard', 'contact_map', { selection: O, cutoff: 6 }).matrix
+  for (const name of ['rotated', 'swapped']) assert.deepEqual(on(name, 'contact_map', { selection: O, cutoff: 6 }).matrix, map, name)
+  const epsilon = name => Number(on(name, 'dielectric', { selection: 'all', temperature: 300, charges: '', make_whole: true }).table.rows[0][1])
+  for (const name of ['rotated', 'swapped']) near(epsilon(name), epsilon('standard'), 2e-3 * epsilon('standard'), `dielectric, ${name}`)
+  checks++
+  // Partly periodic cells: distances against ASE, which knows the periodic axes, for the cell as it is, rotated and swapped.
+  const slabs = JSON.parse(execFileSync(python, ['-W', 'ignore', '-c', `
+import json, sys, numpy as np
+from ase.geometry import find_mic
+from ase.io import read, write
+flags = {'slab': (1, 1, 0), 'side': (0, 1, 1), 'wire': (0, 1, 0)}
+out = {}
+for kind, pbc in flags.items():
+    for name in ('standard', 'rotated', 'swapped'):
+        frames = read(sys.argv[1] + '/' + name + '.xyz', ':')
+        axes = [pbc[1], pbc[0], pbc[2]] if name == 'swapped' else list(pbc)
+        for a in frames: a.pbc = axes; a.calc = None; a.arrays['charge'] = np.tile([-.8, .4, .4], 27)
+        write(f'{sys.argv[1]}/{kind}-{name}.xyz', frames, format='extxyz', columns=['symbols', 'positions', 'charge'])
+        if name != 'standard': continue
+        n = np.arange(0, 81, 3); counts = 0; pair = []; volume = np.mean([a.get_volume() for a in frames])
+        for a in frames:
+            x = a.positions[n]; d = (x[:, None] - x[None]).reshape(-1, 3)
+            shifts = np.stack(np.meshgrid(*[np.arange(-3, 4) if p else [0] for p in axes], indexing='ij'), -1).reshape(-1, 3) @ a.cell.array
+            r = np.min([np.linalg.norm(d - s, axis=1) for s in shifts], axis=0).reshape(27, 27)
+            pair.append(r[0, [26, 17, 9]].tolist()); counts = counts + np.histogram(r[~np.eye(27, dtype=bool)], bins=16, range=(0, 8))[0]
+        shells = 4 / 3 * np.pi * np.diff(np.linspace(0, 8, 17) ** 3)
+        out[kind] = {'pair': pair, 'g': (counts / len(frames) / shells / (27 * 26) * volume).tolist()}
+print(json.dumps(out))
+`, temp]).toString())
+  for (const [kind, { pair, g }] of Object.entries(slabs)) {
+    for (const name of ['standard', 'rotated', 'swapped']) {
+      const file = `${kind}-${name}`
+      const distances = on(file, 'atomic_distances', { group_a: 'id 1', group_b: 'id 79' }).series[0].data
+      distances.forEach((v, f) => near(v, pair[f][0], 2e-3, `${file} distance`))
+      on(file, 'min_distance', { group_a: 'id 1', group_b: 'id 52' }).series[0].data.forEach((v, f) => near(v, pair[f][1], 2e-3, `${file} minimum distance`))
+      const result = on(file, 'interrdf', { group_a: O, group_b: O, rmax: 8, nbins: 16, exclude_same: 'none' })
+      result.series[0].data.forEach((v, k) => near(v, g[k], 1e-3 * Math.max(1, g[k]), `${file} g(r)`)); assert.match(result.notes.join(' '), /periodic only along/)
+    }
+  }
+  // The volume is still that of the cell: the same profile and dielectric constant as with full periodicity.
+  same(on('slab-standard', 'lineardensity', { selection: 'all', binsize: 1, axes: 'xyz' }).series, on('standard', 'lineardensity', { selection: 'all', binsize: 1, axes: 'xyz' }).series, 'slab density')
+  near(epsilon('slab-swapped'), epsilon('standard'), 2e-3 * epsilon('standard'), 'slab dielectric'); checks++
+  // Results tied to the axes of the file: unchanged when only the order of the cell vectors changes.
+  same(on('swapped', 'msd', { selection: O, msd_type: 'x' }).series, on('standard', 'msd', { selection: O, msd_type: 'x' }).series, 'msd x')
+  for (const [analysis, params] of [['align', { selection: 'id 1 4 7 10' }], ['density', { selection: O, delta: 2 }]]) {
+    const [first, second] = ['standard', 'swapped'].map(name => { on(name, analysis, params); return fs.readFileSync(path.join(temp, `${name}.dx`), 'utf8') })
+    assert.equal(first, second, analysis)
+  }
+  // Selections are evaluated in the axes they need, or refused.
+  const pick = (name, selection) => bridge({ action: 'mda_select', filename: path.join(temp, `${name}.xyz`), selection })
+  for (const name of ['rotated', 'swapped']) assert.deepEqual(pick(name, 'around 5 id 1').indices, pick('standard', 'around 5 id 1').indices)
+  assert.ok(pick('standard', 'around 5 id 1').indices.length > 3); assert.deepEqual(pick('swapped', 'prop z > 5').indices, pick('standard', 'prop z > 5').indices)
+  const refused = (analysis, params) => bridge({ action: 'mda_run', filename: path.join(temp, 'swapped.xyz'), analysis, params }).message
+  assert.match(refused('interrdf', { group_a: 'prop z > 5', group_b: O }), /"prop z" cannot be used here.*standard orientation/)
+  assert.match(refused('rmsd', { selection: 'around 5 id 1' }), /"around" cannot be used here/); checks++ }
 r = run('hbonds', { d_a_cutoff: 3.2, angle: 120 })
 assert.equal(r.series[0].data.length, 10); assert.deepEqual(r.table.atom_columns, [0, 1, 2]); checks++
 r = run('com_distance', { group_a: 'resid 1', group_b: 'resid 2' })

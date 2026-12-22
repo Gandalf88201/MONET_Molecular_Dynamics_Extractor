@@ -2,6 +2,19 @@
 
 ## Unreleased
 
+Corrections that change numerical results:
+
+- Fixed: the minimum image was wrong in skewed cells (hexagonal, triclinic, dodecahedral) for distances beyond half the smallest cell width: fractional rounding does not always give the nearest image there. It affected *Fluctuations*, unwrapping and the distances measured in the viewer; bond lengths and orthorhombic cells were right. `monet_analysis.py` and `pbc.js` now give the exact image for any cell.
+- Fixed: MDAnalysis *InterRDF* counted every atom as its own neighbour when the two groups share atoms (a false peak at r = 0 with the default options). *Exclude pairs within the same: residue* now leaves out the pairs of the same residue and nothing else (it removed other pairs, or did nothing, depending on the selection), and *atom* no longer removes pairs of different atoms when the groups differ. g(r) is normalised by the pairs actually counted.
+- Fixed: the MDAnalysis radius of gyration was wrong for molecules split by the periodic boundary; they are now made whole first, also when only part of a molecule is selected. The *Radius of gyration* plugin had the same problem when a molecule was split in the first frame.
+- New: *Unwrap PBC (RMSD)* in the Autocorrelation tab, for the autocorrelation and the equilibration of the RMSD (`unwrap=True` in the console and the MCP server). When it is off and atoms cross the boundary, a warning says that the RMSD contains jumps of a cell length.
+- Fixed: *Wrap* and *Unwrap* dropped the residue, atom name, charge and other columns of the source, so selections such as `resname SOL` matched nothing in the new file. The columns are copied frame by frame, with the `source_frame`, `source_step` and `time_ps` tags.
+- Fixed: *Wrap*, and the wrapped display of the viewer, moved atoms along non-periodic directions (a slab with `pbc="T T F"`).
+- Fixed: periodic distances computed by MDAnalysis (RDF, contacts, hydrogen bonds, distances, torsions, dielectric constant …) were wrong when the cell was not in the standard orientation (a along x, b in the xy plane, right-handed), because MDAnalysis keeps only the cell lengths and angles. The positions are now rotated into its box for these analyses. Aligned trajectories, density grids, MSD components, the leaflet heights and the helix tilt stay in the axes of the file. The *Linear density* and the components of the dielectric constant follow the box axes, and a note says so. In such cells, selections that depend on the other set of axes (for example `prop z > 10` in an RDF, or `around` in an RMSD) stop with a message instead of picking the wrong atoms.
+- Fixed: MDAnalysis treated partly periodic cells (a slab with `pbc="T T F"`) as periodic in every direction, so atoms on the two sides of a slab could appear close to each other through the vacuum. No image is added along a non-periodic direction any more. g(r), linear density and the dielectric constant are still normalised by the volume of the whole cell, vacuum included, and a note says so for g(r) and the dielectric constant.
+
+Other changes:
+
 - Fixed: a GROMACS GRO + XTC pair loaded the other way round (GRO as the file to import, XTC as the reference or in the cell-file field) imported only the single GRO frame and silently dropped the XTC. The pair is now swapped, so every XTC frame is imported with the GRO as its topology. This also works for TRR, DCD and NetCDF with a GRO or PDB.
 - With *Input format: auto*, selecting an XTC, TRR, DCD or NetCDF file now shows the topology field (and hides the cell-file field, since these files carry their own box). The hint names the detected format.
 - A cell file given with a GROMACS/MDAnalysis trajectory is reported as an error instead of being ignored. A GRO imported alone warns that it holds one structure and says how to load the trajectory.

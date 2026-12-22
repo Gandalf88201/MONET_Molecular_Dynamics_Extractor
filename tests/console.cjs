@@ -10,6 +10,8 @@ assert.deepEqual(C.parse('acf(quantity="dihedral", groups=[[228, 227, 289, 225]]
   { name: 'acf', args: { quantity: 'dihedral', groups: [[228, 227, 289, 225]], dt: 0.4838, max_lag: null, align: true } }); checks++
 assert.deepEqual(C.parse(' rdf ( indices = [1,2,] , rmax=-1.5e1 ) '), { name: 'rdf', args: { indices: [1, 2], rmax: -15 } }); checks++
 assert.deepEqual(C.parse('mda_run(analysis="rmsf", params={"selection": "name C*", "align": False})'), { name: 'mda_run', args: { analysis: 'rmsf', params: { selection: 'name C*', align: false } } }); checks++
+for (const name of ['acf', 'equilibration']) assert.ok(C.parameters(name).includes('unwrap'), name)
+checks++
 assert.deepEqual(C.parse('help()'), { name: 'help', args: {} }); assert.deepEqual(C.parse('help(acf)'), { name: 'help', args: { topic: 'acf' } }); checks++
 assert.deepEqual(C.parse('rmsd()'), { name: 'rmsd', args: {} }); checks++
 for (const [text, message] of [

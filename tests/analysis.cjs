@@ -257,6 +257,84 @@ r = bridge({ action: 'wrap', filename: path.join(temp, 'waters.xyz'), output: pa
 assert.equal(r.ok, false); assert.match(r.message, /periodic cell/); checks++
 r = bridge({ action: 'wrap', filename: path.join(temp, 'waters.xyz'), output: path.join(temp, 'x.xyz'), cell: cellpar, pbc: [true, true, true], mode: 'everything' })
 assert.equal(r.ok, false); checks++
+// Minimum image, exact in any cell: brute force over the images, for Python and for the viewer (pbc.js).
+const PBC = require(path.join(root, 'pbc.js'))
+const images = py(`
+from ase.geometry import cellpar_to_cell
+rng = np.random.default_rng(5)
+cells = {'orthorhombic': np.diag([8., 11., 14.]), 'hexagonal': cellpar_to_cell([10, 10, 25, 90, 90, 120]),
+         'dodecahedron': cellpar_to_cell([20, 20, 20, 60, 60, 90]), 'triclinic': cellpar_to_cell([10.35, 13.03, 21.2, 96.3, 97.4, 98.4]),
+         'unreduced': np.array([[10., 0, 0], [23, 9, 0], [-14, 5, 11]])}
+out = []
+for name, cell in cells.items():
+    for pbc in ([1, 1, 1], [1, 1, 0], [0, 1, 0]):
+        d = rng.uniform(-.5, .5, (150, 3)) @ cell + rng.integers(-2, 3, (150, 3)) * pbc @ cell
+        n = np.stack(np.meshgrid(*[np.arange(-9, 10) if p else [0] for p in pbc], indexing='ij'), -1).reshape(-1, 3) @ cell
+        exact = np.array([np.linalg.norm(v - n, axis=1).min() for v in d])
+        out.append({'name': name, 'pbc': [bool(p) for p in pbc], 'cell': cell.tolist(), 'd': d.tolist(), 'exact': exact.tolist(),
+                    'python': np.linalg.norm(ma.minimum_image(d, cell, pbc), axis=1).tolist()})
+dump(out)`)
+for (const { name, pbc, cell, d, exact, python: fromPython } of images) {
+  const inv = PBC.inverse(cell)
+  d.forEach((v, k) => {
+    near(fromPython[k], exact[k], 1e-8, `Python minimum image, ${name} ${pbc}`)
+    near(Math.hypot(...PBC.minimumImage(...v, cell, inv, pbc)), exact[k], 1e-8, `pbc.js minimum image, ${name} ${pbc}`)
+  })
+}
+checks++
+// One cell with changing periodic axes: the cached images must follow them.
+{ const box = [[10, 0, 0], [0, 10, 0], [0, 0, 18]], inv = PBC.inverse(box)
+  for (const [pbc, z] of [[[true, true, true], -1], [[true, true, false], 17], [[true, true, true], -1]]) near(PBC.minimumImage(9, 9, 17, box, inv, pbc)[2], z, 1e-9, `cached images, ${pbc}`)
+  checks++ }
+// The same bond in Fluctuations and in the viewer: 5.074 Å in a hexagonal cell (rounding gave 7.794 Å).
+const hexCell = [[10, 0, 0], [-5, 8.660254037844386, 0], [0, 0, 25]]
+fs.writeFileSync(path.join(temp, 'hex.xyz'), [0, 1, 2, 3].map(k => `2\nLattice="${hexCell.flat().join(' ')}" Properties=species:S:1:pos:R:3 frame=${k}\nC 0 0 0\nC 6.75 -3.897114317 0\n`).join(''))
+r = bridge({ action: 'fluctuations', filename: path.join(temp, 'hex.xyz'), quantity: 'bonds', groups: [[0, 1]], mic: true })
+assert.equal(r.ok, true, JSON.stringify(r)); near(r.statistics[0].mean, 5.07444, 1e-4, 'fluctuations minimum image')
+near(PBC.geometry([0, 0, 0, 6.75, -3.897114317, 0], [0, 1], hexCell).value, 5.07444, 1e-4, 'viewer minimum image'); checks++
+
+// Wrap and unwrap keep the other columns, frame by frame, and the tags of the original trajectory.
+const slab = path.join(temp, 'slab.xyz')
+fs.writeFileSync(slab, [0, 1].map(k => `3\nLattice="10 0 0 0 10 0 0 0 18" Properties=resname:S:1:species:S:1:pos:R:3:resid:I:1:charge:R:1 pbc="T T F" source_step=${k * 50} source_frame=${k * 5} time_ps=${k * 0.5}\n` +
+  `SOL O ${k ? 0.2 : 9.9} 5 -2 7 -0.8${k}\nSOL H ${k ? 1.1 : 0.8} 5 -2 7 0.4${k}\n100% C 12 5 20 8 0.123456789${k}\n`).join(''))
+const rowsOf = file => fs.readFileSync(file, 'utf8').trim().split('\n').map(line => line.trim().split(/\s+/))
+for (const [mode, x] of [['atoms', [[9.9, 0.8, 2], [0.2, 1.1, 2]]], ['molecules', [[9.9, 10.8, 2], [0.2, 1.1, 2]]]]) {
+  r = bridge({ action: 'wrap', filename: slab, output: path.join(temp, 'slab-out.xyz'), mode })
+  assert.equal(r.ok, true, JSON.stringify(r))
+  const rows = rowsOf(path.join(temp, 'slab-out.xyz'))
+  const comments = [rows[1].join(' '), rows[6].join(' ')]
+  assert.match(comments[1], /Properties=resname:S:1:species:S:1:pos:R:3:resid:I:1:charge:R:1 pbc="T T F"/)
+  assert.match(comments[1], / source_step=50 source_frame=5 time_ps=0\.5$/)
+  for (const k of [0, 1]) {
+    const atoms = rows.slice(5 * k + 2, 5 * k + 5)
+    assert.deepEqual(atoms.map(a => a[0]), ['SOL', 'SOL', '100%']); assert.deepEqual(atoms.map(a => a[5]), ['7', '7', '8'])
+    assert.deepEqual(atoms.map(a => a[6]), [`-0.8${k}`, `0.4${k}`, `0.123456789${k}`], 'charges of each frame')
+    assert.deepEqual(atoms.map(a => Number(a[4])), [-2, -2, 20], 'no shift along the non-periodic axis')
+    // A whole molecule may sit on either side of the boundary: compare modulo the cell, and the O–H distance.
+    atoms.forEach((a, i) => near((((Number(a[2]) - x[k][i]) % 10) + 15) % 10, 5, 1e-6, `${mode} wrapped x`))
+    if (mode === 'molecules') near(Math.abs(atoms[1][2] - atoms[0][2]), 0.9, 1e-6, 'whole molecule')
+  }
+}
+r = bridge({ action: 'unwrap', filename: slab, output: path.join(temp, 'slab-out.xyz') })
+assert.equal(r.ok, true, JSON.stringify(r))
+const unwrappedRows = rowsOf(path.join(temp, 'slab-out.xyz'))
+near(Number(unwrappedRows[7][2]), 10.2, 1e-6, 'unwrapped x'); assert.equal(unwrappedRows[7][0], 'SOL'); assert.equal(unwrappedRows[7][6], '-0.81'); checks++
+// The viewer wraps like the file: only along the periodic axes.
+assert.deepEqual([...PBC.wrapFrame([12, 5, -2], [[10, 0, 0], [0, 10, 0], [0, 0, 18]], { mode: 'atoms', pbc: [true, true, false] })].map(v => Math.round(v * 1e6) / 1e6), [2, 5, -2])
+near(PBC.outsideFraction([2, 5, -2], [[10, 0, 0], [0, 10, 0], [0, 0, 18]], [true, true, false]), 0, 0, 'outside along a non-periodic axis'); checks++
+
+// Autocorrelation and equilibration of the RMSD: unwrap removes the jumps, and without it a warning says they are there.
+fs.writeFileSync(path.join(temp, 'crossing.xyz'), Array.from({ length: 40 }, (_, k) => {
+  const x = 9 + 1.5 * Math.sin(k / 3)
+  return `2\nLattice="10 0 0 0 10 0 0 0 10" Properties=species:S:1:pos:R:3 pbc="T T T"\nC ${x % 10} 5 5\nC ${(x + 1.4) % 10} 5 5\n`
+}).join(''))
+const acfRmsd = extra => bridge({ action: 'acf', filename: path.join(temp, 'crossing.xyz'), quantity: 'rmsd', groups: [[1, 0]], dt: 1, ...extra })
+r = acfRmsd({})
+assert.equal(r.ok, true, JSON.stringify(r)); assert.ok(Math.max(...r.series[0]) > 5); assert.match(r.warning, /cross the periodic boundary.*Unwrap PBC/); checks++
+r = acfRmsd({ unwrap: true })
+r.series[0].forEach((v, k) => near(v, Math.abs(1.5 * Math.sin(k / 3)), 1e-5, 'unwrapped RMSD')); assert.equal(r.warning, null); checks++
+r = acfRmsd({ action: 'equilibration' }); assert.equal(r.ok, true, JSON.stringify(r)); assert.match(r.warning, /cross the periodic boundary/)
+assert.equal(acfRmsd({ action: 'equilibration', unwrap: true }).warning, null); checks++
 // Frames for the trajectory player; unreadable files give a short message.
 r = bridge({ action: 'frames', filename: path.join(temp, 'waters.xyz'), indices: [2, 0] })
 assert.equal(r.ok, true); assert.equal(r.nframes, 3); assert.equal(r.positions[0].length, 54); near(r.positions[0][0] - r.positions[1][0], 0.4, 1e-3, 'frame order'); assert.equal(r.cells[0], null); checks++

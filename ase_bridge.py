@@ -349,6 +349,7 @@ def action_mda_select(cmd):
     """Indices matching an MDAnalysis selection on the first frame."""
     cmd = {**cmd, 'frame_step': 10 ** 9}
     _, universe = _universe(cmd)
+    monet_mda.set_axes(universe, monet_mda.selection_axes(cmd['selection']))
     group = monet_mda.select(universe, cmd['selection'])
     residues = sorted({f'{r.resname}{r.resid}' for r in group.residues})
     ok(indices=group.indices.tolist(), n_atoms=len(group), residues=residues[:50], n_residues=len(residues))
@@ -796,6 +797,22 @@ def action_frames(cmd):
        positions=[np.round(p, 4).ravel().tolist() for p in positions], cells=cells)
 
 
+def _write_moved(cmd, frames, symbols, positions, cells, pbc, tag):
+    """Extended XYZ copy of the analysed frames with translated atoms; the columns of an XYZ source are kept."""
+    traj = _trajectory(cmd['filename'])
+    if traj is not None:
+        traj.write_moved(frames, positions, cells, pbc, cmd['output'], tag)
+        return
+    row = ''.join(f'{s} %.8f %.8f %.8f\n' for s in symbols)
+    flags = ' '.join('T' if v else 'F' for v in pbc)
+    with open(cmd['output'], 'w') as fh:
+        for k, frame in enumerate(frames):
+            lattice = ' '.join(f'{v:.10f}' for v in cells[k].ravel())
+            fh.write(f'{len(symbols)}\nLattice="{lattice}" Properties=species:S:1:pos:R:3 pbc="{flags}" '
+                     f'frame={frame} {tag} source_frame={frame}\n')
+            fh.write(row % tuple((positions[k] + 0.0).ravel()))
+
+
 def action_wrap(cmd):
     """Write a copy with atoms or whole molecules inside the cell (optionally centred on a group)."""
     if not _require_ase(): return
@@ -806,16 +823,10 @@ def action_wrap(cmd):
     mode = cmd.get('mode', 'molecules')
     atoms = _first_atoms(cmd['filename'], cmd)
     symbols = atoms.get_chemical_symbols()
-    tree = monet_analysis.molecule_tree(symbols, positions[0], cells[0], [True, True, True]) if mode == 'molecules' else None
+    tree = monet_analysis.molecule_tree(symbols, positions[0], cells[0], pbc) if mode == 'molecules' else None
     prog("Wrapping …", 50)
-    wrapped = monet_analysis.wrap_positions(positions, cells, mode, tree, cmd.get('center'))
-    row = ''.join(f'{s} %.8f %.8f %.8f\n' for s in symbols)
-    flags = ' '.join('T' if v else 'F' for v in (pbc if pbc is not None else [True] * 3))
-    with open(cmd['output'], 'w') as fh:
-        for k, frame in enumerate(frames):
-            lattice = ' '.join(f'{v:.10f}' for v in cells[k].ravel())
-            fh.write(f'{len(symbols)}\nLattice="{lattice}" Properties=species:S:1:pos:R:3 pbc="{flags}" frame={frame} wrapped={mode}\n')
-            fh.write(row % tuple((wrapped[k] + 0.0).ravel()))
+    wrapped = monet_analysis.wrap_positions(positions, cells, mode, tree, cmd.get('center'), pbc)
+    _write_moved(cmd, frames, symbols, wrapped, cells, pbc, f'wrapped={mode}')
     prog("Done", 100)
     ok(n_frames=len(frames), n_molecules=int(tree[2].max() + 1) if tree is not None else None, mode=mode)
 
@@ -827,34 +838,40 @@ def action_unwrap(cmd):
     frames, positions, cells, pbc = _frame_data(cmd, need_cell=True)
     unwrapped, warning = _maybe_unwrap({**cmd, 'unwrap': True}, positions, cells, pbc)
     symbols = _first_atoms(cmd['filename'], cmd).get_chemical_symbols()
-    row = ''.join(f'{s} %.8f %.8f %.8f\n' for s in symbols)
-    flags = ' '.join('T' if v else 'F' for v in pbc)
-    with open(cmd['output'], 'w') as fh:
-        for k, frame in enumerate(frames):
-            lattice = ' '.join(f'{v:.10f}' for v in cells[k].ravel())
-            fh.write(f'{len(symbols)}\nLattice="{lattice}" Properties=species:S:1:pos:R:3 pbc="{flags}" frame={frame} unwrapped=T\n')
-            fh.write(row % tuple((unwrapped[k] + 0.0).ravel()))
+    _write_moved(cmd, frames, symbols, unwrapped, cells, pbc, 'unwrapped=T')
     prog("Done", 100)
     ok(n_frames=len(frames), output=cmd['output'], warning=warning)
 
 
+def _rmsd_series(cmd, groups):
+    """RMSD of each group against the first analysed frame, unwrapped on request, and a warning or None."""
+    _validate_groups(groups, len(groups[0]) if groups else 0, len(_first_atoms(cmd['filename'], cmd)))
+    used = sorted({i for group in groups for i in group})
+    frames, positions, cells, pbc = _frame_data(cmd, used)
+    warning = None
+    if cmd.get('unwrap'):
+        positions, warning = _maybe_unwrap(cmd, positions, cells, pbc)
+    elif cells is not None and pbc is not None and pbc.any():
+        continuous, _ = monet_analysis.unwrap(positions, cells, pbc)
+        if np.abs(continuous - positions).max() > 1e-3:
+            warning = ('Selected atoms cross the periodic boundary, so this RMSD contains jumps of a cell length that are '
+                       'not motion: turn on Unwrap PBC.')
+    place = {atom: k for k, atom in enumerate(used)}
+    values = [monet_analysis.kabsch_rmsd(positions[:, chosen], positions[0, chosen], cmd.get('align', False))
+              for chosen in ([place[i] for i in group] for group in groups)]
+    return frames, np.array(values), warning
+
+
 def _series_for(cmd, quantity, groups):
-    """Per-group time series (groups x frames) of a geometric quantity."""
+    """Analysed frames, per-group time series (groups x frames) of a geometric quantity, and a warning or None."""
+    if quantity == 'rmsd':
+        return _rmsd_series(cmd, groups)
     mic = cmd.get('mic', False)
-    width = {'bond': 2, 'angle': 3, 'dihedral': 4, 'rmsd': None}[quantity]
+    width = {'bond': 2, 'angle': 3, 'dihedral': 4}[quantity]
     values = [[] for _ in groups]
     frames = []
-    reference = None
     for fi, atoms in _load_images(cmd['filename'], cmd.get('frame_step', 1), cmd=cmd, label='Frame'):
         frames.append(fi)
-        if quantity == 'rmsd':
-            _validate_groups(groups, len(groups[0]), len(atoms))
-            positions = atoms.get_positions()
-            if reference is None:
-                reference = positions
-            for k, group in enumerate(groups):
-                values[k].append(float(monet_analysis.kabsch_rmsd(positions[None, group], reference[group], cmd.get('align', False))[0]))
-            continue
         _validate_groups(groups, width, len(atoms))
         for k, g in enumerate(groups):
             if quantity == 'bond':
@@ -863,19 +880,19 @@ def _series_for(cmd, quantity, groups):
                 values[k].append(float(atoms.get_angle(*g, mic=mic)))
             else:
                 values[k].append(float(atoms.get_dihedral(*g, mic=mic)))
-    return frames, np.array(values)
+    return frames, np.array(values), None
 
 
 def _acf_series(cmd):
-    """Analysed frames, per-group series and period of the autocorrelation quantity."""
+    """Analysed frames, per-group series, period of the autocorrelation quantity and a warning or None."""
     quantity = cmd['quantity']
-    frames, series = _series_for(cmd, quantity, cmd['groups'])
+    frames, series, warning = _series_for(cmd, quantity, cmd['groups'])
     if cmd.get('mode', 'linear') == 'circular' and quantity not in ('angle', 'dihedral'):
         raise ValueError('Circular autocorrelation applies to angles and dihedrals only.')
     # Folded dihedrals (0-180, period 180) treat opposite orientations as the same torsion.
     folded = quantity == 'dihedral' and cmd.get('angle_range') == 'fold180'
     period = 180.0 if folded else 360.0
-    return frames, (series % 180.0 if folded else series), period
+    return frames, (series % 180.0 if folded else series), period, warning
 
 
 def action_acf(cmd):
@@ -885,7 +902,7 @@ def action_acf(cmd):
     step = cmd.get('frame_step', 1)
     dt = cmd['dt'] * step
     prog("Computing the quantity …", 0)
-    frames, series, period = _acf_series(cmd)
+    frames, series, period, warning = _acf_series(cmd)
     mode = cmd.get('mode', 'linear')
     signal = monet_analysis.unwrap_angles(series, period) if quantity == 'dihedral' and mode == 'linear' else series
     max_lag = cmd.get('max_lag')
@@ -926,7 +943,7 @@ def action_acf(cmd):
     ok(lags=lags.tolist(), acf=acf.tolist(), fit_curve=curve, frame_indices=frames, dt=dt, frame_step=step,
        series=np.round(shown, 6).tolist(), distribution={'x': centres.tolist(), 'density': density.tolist()},
        statistics=per_group, n_frames=n, n_effective=float(min(n_eff, n)), mode=mode, quantity=quantity,
-       period=period if quantity == 'dihedral' else None, blocking=_finite(blocking), **_finite(fit))
+       period=period if quantity == 'dihedral' else None, blocking=_finite(blocking), warning=warning, **_finite(fit))
 
 
 def action_equilibration(cmd):
@@ -935,7 +952,7 @@ def action_equilibration(cmd):
     step = cmd.get('frame_step', 1)
     dt = cmd['dt'] * step
     prog('Computing the quantity …', 0)
-    frames, series, period = _acf_series(cmd)
+    frames, series, period, warning = _acf_series(cmd)
     if cmd['quantity'] == 'dihedral':
         series = monet_analysis.unwrap_angles(series, period)
     method = cmd.get('tau_int_method', 'sokal')
@@ -952,7 +969,7 @@ def action_equilibration(cmd):
                   'n_effective': chosen['n_effective'], 't0': t0, 't0_time': t0 * dt, 't0_frame': int(frames[t0]),
                   'group': group, 'per_group_t0': [r['t0'] for r in results], 'n_frames': len(frames),
                   'frame_step': step, 'dt': dt, 'g_t0': chosen['g_t0'], 'n_effective_t0': chosen['n_effective_t0'],
-                  'n_effective_full': chosen['n_effective'][0]}))
+                  'n_effective_full': chosen['n_effective'][0]}), warning=warning)
 
 
 def action_pdd(cmd):

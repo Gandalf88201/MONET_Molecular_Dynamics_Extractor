@@ -345,6 +345,8 @@ Il modulo ASE contiene struttura, geometria e le analisi della libreria ASE. Ogn
 1. **Unwrap and download** scrive percorsi atomici continui (serve una cella periodica).
 2. Per il wrap scegli *whole* (molecole ricostruite attraverso il bordo e portate nella cella) o *atoms* (ogni atomo portato nella cella), eventualmente **centre on selected atoms**, e premi **Wrap and download**: utile prima di input QM periodici.
 
+Entrambi i file conservano le altre colonne della sorgente (residui, nomi degli atomi, cariche) e il numero del frame originale. Gli atomi vengono spostati solo lungo le direzioni periodiche della cella, quindi uno slab resta fermo lungo la sua normale (a meno di usare **centre on selected atoms**, che sposta tutto il sistema).
+
 **Attenzione.** VASP richiede una cella completa. Quantum ESPRESSO non è offerto qui perché non si raccolgono gli pseudopotenziali; usa invece gli input QM del passo 05 (sezione 9.4).
 
 ### 5.8 More analyses
@@ -375,7 +377,7 @@ Le analisi proprie di MONET. Sono nell’ordine di uno studio: prima decidi qual
 
 1. Imposta l’asse dei tempi (sezione 4.5).
 2. Apri **MONET Custom Functionalities › Autocorrelation**.
-3. Scegli una **Quantity** lenta e significativa e i suoi **MONET ID** (qui il diedro `1 2 3 4`).
+3. Scegli una **Quantity** lenta e significativa e i suoi **MONET ID** (qui il diedro `1 2 3 4`). Per l’RMSD di una corsa periodica spunta **Unwrap PBC (RMSD)** (sezione 2.3); se non è attivo e alcuni atomi attraversano il bordo, MONET avvisa.
 4. Premi **Detect equilibration**.
 5. Se viene trovato un transitorio, premi **✂ Use the production window from t₀**: i frame dopo t₀ diventano la traiettoria attiva (sezione 2.4).
 
@@ -525,6 +527,8 @@ Le analisi proprie di MONET. Sono nell’ordine di uno studio: prima decidi qual
 2. Scegli l’analisi nel menu **Analysis**; compaiono la descrizione e i campi.
 3. Compila i campi. Le selezioni usano il linguaggio di MDAnalysis: `all`, `element O`, `resname H2O`, `id 1 2 3` (MONET ID), `around 3.5 resname LIG`. **← picked** inserisce gli atomi scelti nel visualizzatore.
 4. Imposta il **Frame step** e premi **Compute**. **ⓘ Cite** mostra cosa citare.
+
+**Attenzione.** MDAnalysis vuole una cella con a lungo x e b nel piano xy. Per ogni altra orientazione MONET ruota gli atomi insieme alla cella, quindi distanze, RDF e legami a idrogeno non cambiano; *Linear density* e le componenti della costante dielettrica si riferiscono allora agli assi ruotati, e una nota lo dice. Una selezione che non si può valutare in quegli assi (per esempio `prop z > 10` in una RDF) si ferma con un messaggio. Lungo le direzioni non periodiche di uno slab non si usano immagini periodiche, ma g(r) resta normalizzata sul volume di tutta la cella, vuoto compreso: confronta con il bulk la forma e la posizione dei picchi, non l’altezza.
 
 ### 7.2 RMSD e RMSF
 

@@ -131,6 +131,7 @@
       this.showAllLabels = false
       this.showSelectionOrder = false
       this.cell = null
+      this.pbc = null            // periodic axes [a, b, c] of the cell; null = all
       this.showCell = true // draw the cell box when a cell is set
       this.showAxes = true // orientation axes in the bottom-right corner
       // Colour map of an analysis: { atomColors: Map(MONET ID → colour), segments: [{ ids, color }], legend }
@@ -633,12 +634,12 @@
     //   bond    { other }        along the bond to `other` (stretching)
     //   bend    { vertex, other } in the angle plane, perpendicular to the bond to `vertex` (bending)
     //   torsion { a, b }         perpendicular to the plane of the atom and the axis a–b (torsion)
-    // `periodic` is { cell, inv } for minimum-image vectors, or null.
+    // `periodic` is { cell, inv, pbc } for minimum-image vectors, or null.
     _arrowDirection (arrow, periodic) {
       const at = id => this.atoms[this._index?.get(id)]
       const vec = (p, q) => {
         const d = [q.x - p.x, q.y - p.y, q.z - p.z]
-        return periodic ? root.MonetPBC.minimumImage(d[0], d[1], d[2], periodic.cell, periodic.inv) : d
+        return periodic ? root.MonetPBC.minimumImage(d[0], d[1], d[2], periodic.cell, periodic.inv, periodic.pbc) : d
       }
       const dot = (p, q) => p[0] * q[0] + p[1] * q[1] + p[2] * q[2]
       const cross = (p, q) => [p[1] * q[2] - p[2] * q[1], p[2] * q[0] - p[0] * q[2], p[0] * q[1] - p[1] * q[0]]
@@ -667,7 +668,7 @@
       const { ctx } = this
       const fallback = themeColor('--gold', '#ffd700')
       const contrast = themeColor('--canvas-bg', '#0d0d1a')
-      const periodic = this.cell && root.MonetPBC ? { cell: this.cell, inv: root.MonetPBC.inverse(this.cell) } : null
+      const periodic = this.cell && root.MonetPBC ? { cell: this.cell, inv: root.MonetPBC.inverse(this.cell), pbc: this.pbc || undefined } : null
       ctx.save()
       ctx.lineCap = 'round'; ctx.lineJoin = 'round'
       for (const arrow of arrows) {

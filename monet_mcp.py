@@ -65,12 +65,14 @@ BUILTIN = {
             'stride between uncorrelated configurations; needs the time step.',
             {'quantity': 'bond | angle | dihedral | rmsd', 'groups': '[[ids…], …] of 2, 3 or 4 atoms (one group of any size for rmsd)',
              'mode': 'linear | circular', 'fit_until': 'zero | efold | all', 'fit_model': 'exp | exp_offset',
-             'tau_int_method': 'sokal | geyer | zero', 'angle_range': '360 | fold180 (dihedrals)', 'max_lag': 'frames'}),
+             'tau_int_method': 'sokal | geyer | zero', 'angle_range': '360 | fold180 (dihedrals)', 'max_lag': 'frames',
+             'unwrap': 'rmsd only: unwrap periodic images first (default false)'}),
     'equilibration': ('Equilibration time t0 that maximises the effective number of uncorrelated samples (Chodera); '
                       'needs the time step.',
                       {'quantity': 'bond | angle | dihedral | rmsd', 'groups': 'as in acf', 'mode': 'linear | circular',
                        'fit_until': 'zero | efold | all', 'fit_model': 'exp | exp_offset', 'tau_int_method': 'sokal | geyer | zero',
-                       'angle_range': '360 | fold180 (dihedrals)', 'max_lag': 'frames'}),
+                       'angle_range': '360 | fold180 (dihedrals)', 'max_lag': 'frames',
+                       'unwrap': 'rmsd only: unwrap periodic images first (default false)'}),
     'fluctuations': ('Per-item statistics of atoms, bonds, angles or dihedrals: mean, SD/RMSF, range, trend with its error '
                      'and significance, drift, block SEM, dominant frequency; atoms also give the displacement tensor u '
                      '(U11 U22 U33 U12 U13 U23, Å², first-frame axes).',
